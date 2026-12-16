@@ -104,40 +104,20 @@ public class UserReportController : MonoBehaviour
         if (File.Exists(Path.Combine(Application.persistentDataPath, $"{getReportsBody.UserID}_UserReport.json")))
         {
             Debug.Log("File Exists");
-            string responseJson = File.ReadAllText(Path.Combine(Application.persistentDataPath,
-                $"{getReportsBody.UserID}_UserReport.json"));
-            userReportResponse = JsonConvert.DeserializeObject<UserReportResponse>(responseJson);
-            ShowReports();
+            StartCoroutine(LoadReportsFromCacheAsync(Path.Combine(Application.persistentDataPath,
+                $"{getReportsBody.UserID}_UserReport.json")));
         }
         else
         {
             APIHandler.instance.Post(
                 "UserReport/GetReports",
                 json,
-                onSuccess: async (response) =>
+                onSuccess: (response) =>
                 {
                     isSilentReportFetch = false;
-                    userReportResponse =
-                        JsonConvert.DeserializeObject<UserReportResponse>(response);
                     reportJson = response;
-                    await File.WriteAllTextAsync(
-                        Path.Combine(Application.persistentDataPath, $"{getReportsBody.UserID}_UserReport.json"),
-                        response);
-                    ShowReports();
-                    if (userReportResponse.isError)
-                    {
-                        string reasons = "";
-                        foreach (var item in userReportResponse.serviceErrors)
-                        {
-                            reasons += $"\n {item.code} {item.description}";
-                        }
-
-                        ReferenceManager.instance.PopupManager.Show(
-                            "Fetching Users Failed!",
-                            $"Reasons are: {reasons}"
-                        );
-
-                    }
+                    StartCoroutine(DeserializeAndShowReports(response,
+                        Path.Combine(Application.persistentDataPath, $"{getReportsBody.UserID}_UserReport.json")));
                 },
                 onError: (error) =>
                 {
@@ -152,12 +132,142 @@ public class UserReportController : MonoBehaviour
         }
     }
 
+    private IEnumerator LoadReportsFromCacheAsync(string filePath)
+    {
+        var lm = ReferenceManager.instance.LoadingManager;
+        // Cache loads are local-disk I/O and complete in tens of milliseconds.
+        // Only show the loading panel if the read takes longer than ~250ms so it
+        // doesn't flash on every navigation back to the patients screen.
+        const float showLoadingAfterSeconds = 0.25f;
+        bool loadingShown = false;
+        float startTime = Time.realtimeSinceStartup;
+
+        // Read file and deserialize on a background thread
+        var task = Task.Run(() =>
+        {
+            var json = File.ReadAllText(filePath);
+            return JsonConvert.DeserializeObject<UserReportResponse>(json);
+        });
+
+        float progress = 0f;
+        while (!task.IsCompleted)
+        {
+            float elapsed = Time.realtimeSinceStartup - startTime;
+            if (!loadingShown && elapsed >= showLoadingAfterSeconds)
+            {
+                lm.Show("Loading cached reports...");
+                lm.DownloadedBytes.text = "Reading from storage...";
+                loadingShown = true;
+            }
+            if (loadingShown)
+            {
+                progress = Mathf.MoveTowards(progress, 0.85f, Time.deltaTime * 0.3f);
+                lm.LoadingImage.fillAmount = progress;
+                lm.DownloadedBytes.text = $"Preparing reports... {Mathf.RoundToInt(progress * 100)}%";
+            }
+            yield return null;
+        }
+
+        if (loadingShown)
+        {
+            lm.LoadingImage.fillAmount = 1f;
+            lm.DownloadedBytes.text = "Done!";
+            lm.Hide();
+        }
+
+        if (task.IsFaulted)
+        {
+            Debug.LogError($"Failed to load cached reports: {task.Exception?.InnerException?.Message}");
+            yield break;
+        }
+
+        userReportResponse = task.Result;
+        ShowReports();
+    }
+
+    private IEnumerator DeserializeAndShowReports(string response, string cachePath)
+    {
+        var lm = ReferenceManager.instance.LoadingManager;
+        lm.Show("Processing reports...");
+        lm.DownloadedBytes.text = "Preparing data...";
+
+        // Deserialize and cache on a background thread
+        var task = Task.Run(async () =>
+        {
+            var result = JsonConvert.DeserializeObject<UserReportResponse>(response);
+            await File.WriteAllTextAsync(cachePath, response);
+            return result;
+        });
+
+        float progress = 0f;
+        while (!task.IsCompleted)
+        {
+            progress = Mathf.MoveTowards(progress, 0.85f, Time.deltaTime * 0.3f);
+            lm.LoadingImage.fillAmount = progress;
+            lm.DownloadedBytes.text = $"Processing reports... {Mathf.RoundToInt(progress * 100)}%";
+            yield return null;
+        }
+
+        lm.LoadingImage.fillAmount = 1f;
+        lm.DownloadedBytes.text = "Done!";
+        lm.Hide();
+
+        if (task.IsFaulted)
+        {
+            Debug.LogError($"Failed to deserialize reports: {task.Exception?.InnerException?.Message}");
+            yield break;
+        }
+
+        userReportResponse = task.Result;
+        ShowReports();
+
+        if (userReportResponse.isError)
+        {
+            string reasons = "";
+            foreach (var item in userReportResponse.serviceErrors)
+            {
+                reasons += $"\n {item.code} {item.description}";
+            }
+            ReferenceManager.instance.PopupManager.Show(
+                "Fetching Users Failed!",
+                $"Reasons are: {reasons}"
+            );
+        }
+    }
+
+    private Coroutine _showReportsCoroutine;
+
     private void ShowReports()
     {
-        GC.Collect();
-        Resources.UnloadUnusedAssets();
+        if (_showReportsCoroutine != null)
+            StopCoroutine(_showReportsCoroutine);
+        _showReportsCoroutine = StartCoroutine(ShowReportsCoroutine());
+    }
+
+    private IEnumerator ShowReportsCoroutine()
+    {
         if (userReportResponse.isSuccess)
         {
+            int totalCount = userReportResponse.result.Count;
+            int processedCount = 0;
+
+            var lm = ReferenceManager.instance.LoadingManager;
+            lm.Show("Loading reports...");
+
+            // Pre-cache file existence checks to avoid per-item disk I/O
+            string lastVidURL = PlayerPrefs.GetString("LastVidURL");
+            int lastVidID = PlayerPrefs.GetInt("LastVidID");
+            HashSet<long> localVideoIds = new HashSet<long>();
+            string dataPath = Application.persistentDataPath;
+            foreach (var item in userReportResponse.result)
+            {
+                if (File.Exists(Path.Combine(dataPath, $"{item.Id}.txt")))
+                    localVideoIds.Add(item.Id);
+            }
+
+            // Track which groups need layout rebuild after each batch
+            HashSet<ReportGroupHandler> dirtyGroups = new HashSet<ReportGroupHandler>();
+
             foreach (var item in userReportResponse.result)
             {
                 if (string.IsNullOrEmpty(item.VideoURL))
@@ -252,6 +362,10 @@ public class UserReportController : MonoBehaviour
                         user.CompareGaitToggle.transform.GetChild(0).GetComponent<TMP_Text>().text = "No Gait Reading Exists";
                         user.CompareGaitToggle.interactable = false;
                     }
+                    processedCount++;
+                    lm.LoadingImage.fillAmount = (float)processedCount / totalCount;
+                    lm.DownloadedBytes.text = $"Loading report {processedCount} of {totalCount}";
+                    yield return null;
                     continue;
                 }
                 UserReportFromDB userReportFromDB = Instantiate(
@@ -283,8 +397,7 @@ public class UserReportController : MonoBehaviour
                     alreadyExisting.DropDownItems.Add(userReportFromDB);
                     userReportFromDB.MyReportGroupHandler = alreadyExisting;
                     userReportFromDB.MyScrollRect = alreadyExisting.MyScrollRect;
-                    alreadyExisting.ScaleDownItems();
-                    alreadyExisting.ForceRebuildLayout();
+                    dirtyGroups.Add(alreadyExisting);
                             
                     if (string.IsNullOrEmpty(item.SubGroupName))
                     {
@@ -349,8 +462,7 @@ public class UserReportController : MonoBehaviour
                     groupHandler.DropDownItems.Add(userReportFromDB);
                     userReportFromDB.transform.parent = groupHandler.MyContent;
                     addedReportGroupHandlers.Add(groupHandler);
-                    groupHandler.ScaleDownItems();
-                    groupHandler.ForceRebuildLayout();
+                    dirtyGroups.Add(groupHandler);
                     if (string.IsNullOrEmpty(item.SubGroupName))
                     {
                         if (groupHandler.SubGroups.FirstOrDefault(x=>x.SubGroupName == "No Subgroup") is null)
@@ -478,7 +590,52 @@ public class UserReportController : MonoBehaviour
                 }
 
                 userReportFromDB.WatchBtn.interactable = true;
-                if ((!PlayerPrefs.GetString("LastVidURL").Equals(item.VideoURL) || !PlayerPrefs.GetInt("LastVidID").Equals((int)item.Id)) && !File.Exists(Path.Combine(Application.persistentDataPath,$"{userReportFromDB.videoId}.txt")))
+                bool isLastPlayed = lastVidURL.Equals(item.VideoURL) && lastVidID.Equals((int)item.Id);
+                bool hasLocalCache = localVideoIds.Contains(item.Id);
+
+                if (isLastPlayed)
+                {
+                    userReportFromDB.WatchBtn.onClick.RemoveAllListeners();
+                    userReportFromDB.ButtonText.text = "Watch";
+                    userReportFromDB.Download.SetActive(false);
+                    userReportFromDB.Error.SetActive(false);
+                    userReportFromDB.Watch.SetActive(true);
+                    itemToSnapTo = userReportFromDB;
+                    RecentlyPlayedButton = userReportFromDB;
+                    userReportFromDB.WatchBtn.onClick.AddListener(
+                        () => { CreateFileAndView((int)userReportFromDB.videoId,null, "", userReportFromDB.UserNameOfSubject);
+                            ReferenceManager.instance.SelectedVideoID = userReportFromDB.videoId;
+                            ReferenceManager.instance.azureStorageManager.selectedVideo = userReportFromDB; }
+                    );
+                    if (!string.IsNullOrEmpty(item.ReportURL))
+                    {
+                        userReportFromDB.PreviewButton.interactable = true;
+                        userReportFromDB.PreviewButton.gameObject.SetActive(true);
+                        userReportFromDB
+                            .PreviewButton.transform.GetChild(0)
+                            .GetComponent<TMP_Text>()
+                            .text = "View Report";
+                        userReportFromDB.PreviewButton.onClick.AddListener(
+                            () => CreateReportAndView()
+                        );
+                    }
+                }
+                else if (hasLocalCache)
+                {
+                    // Defer heavy file read + JSON parse to when user clicks Watch
+                    userReportFromDB.WatchBtn.onClick.RemoveAllListeners();
+                    userReportFromDB.WatchBtn.onClick.AddListener(() =>
+                    {
+                        LazyLoadAndWatch(userReportFromDB);
+                    });
+                    userReportFromDB.WatchBtn.interactable = true;
+                    userReportFromDB.ProgressImage.gameObject.SetActive(false);
+                    userReportFromDB.ButtonText.text = "Watch";
+                    userReportFromDB.Download.SetActive(false);
+                    userReportFromDB.Error.SetActive(false);
+                    userReportFromDB.Watch.SetActive(true);
+                }
+                else
                 {
                     userReportFromDB.WatchBtn.onClick.AddListener(
                         () =>
@@ -498,85 +655,96 @@ public class UserReportController : MonoBehaviour
                     userReportFromDB.Error.SetActive(false);
                     userReportFromDB.Watch.SetActive(false);
                 }
-                else if(PlayerPrefs.GetString("LastVidURL").Equals(userReportFromDB.VideoURL)&& PlayerPrefs.GetInt("LastVidID").Equals((int)item.Id))
+
+                // Set up thumbnail — only load from small cached PNG (fast)
+                var thumbTransform = userReportFromDB.transform.Find("Thumbnail");
+                if (thumbTransform != null)
                 {
-                    userReportFromDB.WatchBtn.onClick.RemoveAllListeners();
-                    userReportFromDB.ButtonText.text = "Watch";
-                    userReportFromDB.Download.SetActive(false);
-                    userReportFromDB.Error.SetActive(false);
-                    userReportFromDB.Watch.SetActive(true);
-                    itemToSnapTo = userReportFromDB;
-                    RecentlyPlayedButton = userReportFromDB;
-                    userReportFromDB.WatchBtn.onClick.AddListener(
-                        () => { CreateFileAndView((int)userReportFromDB.videoId,null, "", userReportFromDB.UserNameOfSubject); 
-                            ReferenceManager.instance.SelectedVideoID = userReportFromDB.videoId;
-                            ReferenceManager.instance.azureStorageManager.selectedVideo = userReportFromDB; }
-                    );
-                    if (!string.IsNullOrEmpty(item.ReportURL))
+                    thumbTransform.SetAsFirstSibling();
+                    var thumbImage = thumbTransform.GetComponent<Image>();
+                    userReportFromDB.ThumbnailImage = thumbImage;
+
+                    // Add hover preview component
+                    if (thumbTransform.GetComponent<ThumbnailPreview>() == null)
+                        thumbTransform.gameObject.AddComponent<ThumbnailPreview>();
+
+                    if (thumbImage != null)
                     {
-                        userReportFromDB.PreviewButton.interactable = true;
-                        userReportFromDB.PreviewButton.gameObject.SetActive(true);
-                        userReportFromDB
-                            .PreviewButton.transform.GetChild(0)
-                            .GetComponent<TMP_Text>()
-                            .text = "View Report";
-                        userReportFromDB.PreviewButton.onClick.AddListener(
-                            () => CreateReportAndView()
-                        );
+                        Texture2D thumb = ThumbnailHelper.TryLoadCachedThumbnail(userReportFromDB.videoId);
+                        if (thumb != null)
+                        {
+                            thumbImage.sprite = Sprite.Create(
+                                thumb,
+                                new Rect(0, 0, thumb.width, thumb.height),
+                                new Vector2(0.5f, 0.5f));
+                            thumbImage.color = UnityEngine.Color.white;
+                            thumbTransform.gameObject.SetActive(true);
+                        }
+                        else
+                        {
+                            thumbTransform.gameObject.SetActive(false);
+                        }
                     }
-                }
-                else if (File.Exists(Path.Combine(Application.persistentDataPath,
-                             $"{userReportFromDB.videoId}.txt")))
-                {
-                    string savedData = File.ReadAllText(Path.Combine(Application.persistentDataPath,
-                        $"{userReportFromDB.videoId}.txt"));
-                    List<VideoSaveBody> videoSaveBodies =
-                        JsonConvert.DeserializeObject < List<VideoSaveBody>>(savedData);
-                    var reportFile = videoSaveBodies.FirstOrDefault(x => x.FileName.Equals("Sample.pdf"));
-                    userReportFromDB.WatchBtn.onClick.RemoveAllListeners();
-                    userReportFromDB.WatchBtn.onClick.AddListener(
-                        () => { CreateFileAndView((int)userReportFromDB.videoId,videoSaveBodies, userReportFromDB.VideoURL, userReportFromDB.UserNameOfSubject); ReferenceManager.instance.SelectedVideoID = userReportFromDB.videoId; ReferenceManager.instance.azureStorageManager.selectedVideo = userReportFromDB; }
-                    );
-                    userReportFromDB.WatchBtn.interactable = true;
-                    userReportFromDB.ProgressImage.gameObject.SetActive(false);
-                    userReportFromDB.ButtonText.text = $"Watch";
-                    userReportFromDB.Download.SetActive(false);
-                    userReportFromDB.Error.SetActive(false);
-                    userReportFromDB.Watch.SetActive(true);
-                    if (reportFile != null)
-                    {
-                        userReportFromDB.PreviewButton.onClick.RemoveAllListeners();
-                        userReportFromDB.PreviewButton.interactable = true;
-                        userReportFromDB.PreviewButton.gameObject.SetActive(true);
-                        userReportFromDB.PreviewButton.transform.GetChild(0).GetComponent<TMP_Text>().text =
-                            "View Report";
-                        userReportFromDB.PreviewButton.onClick.AddListener(
-                            () => CreateReportAndView(reportFile)
-                        );
-                    }
-                    // if (userReportFromDB.request.downloadProgress == 0)
-                    // {
-                    //     userReportFromDB.ButtonText.text = "Retry? No Data Found";
-                    //     userReportFromDB.Download.SetActive(false);
-                    //     userReportFromDB.Error.SetActive(true);
-                    //     userReportFromDB.Watch.SetActive(false);
-                    // }
-                           
                 }
 
                 userReportFromDBs.Add(userReportFromDB);
+
+                processedCount++;
+
+                // Rebuild dirty groups and yield every item to keep UI responsive
+                foreach (var group in dirtyGroups)
+                {
+                    group.ScaleDownItems();
+                    group.ForceRebuildLayout();
+                }
+                dirtyGroups.Clear();
+
+                lm.LoadingImage.fillAmount = (float)processedCount / totalCount;
+                lm.DownloadedBytes.text = $"Loading report {processedCount} of {totalCount}";
+                yield return null;
             }
+
+            // Final layout rebuild for any remaining dirty groups
+            foreach (var group in dirtyGroups)
+            {
+                group.ScaleDownItems();
+                group.ForceRebuildLayout();
+            }
+
             userReportFromDBs.ForEach(x=>x.CheckIfItContainsTimeBasedReadings());
             reportGroupHandlerPrefab.ForceRebuildLayout();
             reportGroupHandlerPrefab.ContentSizeFitter.enabled = false;
             reportGroupHandlerPrefab.ContentSizeFitter.SetLayoutVertical();
             reportGroupHandlerPrefab.ContentSizeFitter.enabled = true;
+
+            lm.LoadingImage.fillAmount = 1f;
+            lm.DownloadedBytes.text = $"Loaded {totalCount} reports";
+            lm.Hide();
+
             if (!hasSpokenAboutReports)
             {
                 hasSpokenAboutReports = true;
                 ReferenceManager.instance?.TTSTutorialHandler?.NextLine("You can now see in the top of the screen which section you are currently in. Right now we are in the reports section. In the middle of the screen there is scroll view of groups. Which contain reports and recordings related to the group's category. You can click on any of them to go in the next section");
             }
+
         }
+    }
+
+    private void LazyLoadAndWatch(UserReportFromDB userReportFromDB)
+    {
+        string filePath = Path.Combine(Application.persistentDataPath, $"{userReportFromDB.videoId}.txt");
+        if (!File.Exists(filePath))
+            return;
+
+        string savedData = File.ReadAllText(filePath);
+        List<VideoSaveBody> videoSaveBodies = JsonConvert.DeserializeObject<List<VideoSaveBody>>(savedData);
+        CreateFileAndView(
+            (int)userReportFromDB.videoId,
+            videoSaveBodies,
+            userReportFromDB.VideoURL,
+            userReportFromDB.UserNameOfSubject);
+        ReferenceManager.instance.SelectedVideoID = userReportFromDB.videoId;
+        ReferenceManager.instance.azureStorageManager.selectedVideo = userReportFromDB;
     }
 
     List<GameObject> addedJointReadings = new();
@@ -1738,6 +1906,22 @@ string EscapeMarkdown(string input)
                 List<VideoSaveBody>
             >(request.downloadHandler.text);
             File.WriteAllText(Path.Combine(Application.persistentDataPath,$"{userReportFromDB.videoId}.txt"),request.downloadHandler.text);
+
+            // Generate thumbnail from the already-deserialized data (no re-read)
+            if (userReportFromDB.ThumbnailImage != null)
+            {
+                Texture2D thumb = ThumbnailHelper.GenerateAndCacheThumbnail(userReportFromDB.videoId, videoSaveBodies);
+                if (thumb != null)
+                {
+                    userReportFromDB.ThumbnailImage.sprite = Sprite.Create(
+                        thumb,
+                        new Rect(0, 0, thumb.width, thumb.height),
+                        new Vector2(0.5f, 0.5f));
+                    userReportFromDB.ThumbnailImage.color = UnityEngine.Color.white;
+                    userReportFromDB.ThumbnailImage.gameObject.SetActive(true);
+                }
+            }
+
             var reportFile = videoSaveBodies.FirstOrDefault(x => x.FileName.Equals("Sample.pdf"));
             btn.onClick.RemoveAllListeners();
             btn.onClick.AddListener(

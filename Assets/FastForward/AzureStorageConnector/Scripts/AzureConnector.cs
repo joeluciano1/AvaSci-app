@@ -495,11 +495,8 @@ namespace FastForward.CAS
                     }
                 }
             }
-
-            ReferenceManager.instance.isUploadingVideo = false;
-            ReferenceManager.instance.uploadVideoEvent.RemoveAllListeners();
-            ReferenceManager.instance.persistantCount = 0;
-
+            // Upload state cleanup is now handled in AzureStorageManager.ClearUploadState()
+            // after PostReport completes (or fails), not here where it races with the async callback.
         }
         public IEnumerator PutHTMLOnBlob(string data, string containerName, string fileName, AzureUploadCallback uploadCallback, bool useMillis = true)
         {

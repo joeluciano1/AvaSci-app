@@ -27,6 +27,7 @@ public class APIHandler : MonoBehaviour
 
         using (UnityWebRequest www = UnityWebRequest.Get(url))
         {
+            www.timeout = 60;
             www.SendWebRequest();
             while (!www.isDone)
             {
@@ -67,6 +68,7 @@ public class APIHandler : MonoBehaviour
         request.uploadHandler = (UploadHandler)new UploadHandlerRaw(jsonToSend);
         request.downloadHandler = (DownloadHandler)new DownloadHandlerBuffer();
         request.SetRequestHeader("Content-Type", "application/json");
+        request.timeout = 60;
         request.SendWebRequest();
         while (!request.isDone)
         {

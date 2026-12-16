@@ -510,70 +510,292 @@ public class ReferenceManager : MonoBehaviour
 
     public async void UploadVideo(string path)
     {
-        var directory = new DirectoryInfo(path);
-        var myFiles = directory.GetFiles().ToList();
-        if (graphManagers.Count != 0)
+        await UploadVideoInternal(path, null);
+    }
+
+    /// <summary>
+    /// Retry-aware entry point. Pass a previously-saved ReportRecordBody to preserve the original
+    /// user intent (patient, comment, group, joint readings) when retrying a failed upload.
+    /// </summary>
+    public async void UploadVideoWithSavedBody(string path, ReportRecordBody savedBody)
+    {
+        await UploadVideoInternal(path, savedBody);
+    }
+
+    private async Task UploadVideoInternal(string path, ReportRecordBody preBuiltBody)
+    {
+        // Prevent concurrent uploads — each upload needs exclusive use of the marker file
+        // and PostReport flow. Two simultaneous uploads would overwrite each other's markers
+        // and cause the "first" upload's data to be lost on any subsequent crash recovery.
+        if (isUploadingVideo)
         {
-            azureStorageManager.reportURL = "Report Is In Video URL";
-            ButtonHandler.dontHidePDF = true;
-            ButtonHandler.CaptureRectTransform();
-            await Task.Delay(1000);
-            var secondDirectory = new DirectoryInfo(Application.persistentDataPath);
-            FileInfo reportFile = secondDirectory
-                .GetFiles()
-                .FirstOrDefault(x => x.Name == "Sample.pdf");
-            myFiles.Add(reportFile);
+            PopupManager.Show("Upload In Progress",
+                "Another recording is already being uploaded. Please wait for it to finish before starting a new upload.");
+            return;
         }
-        List<VideoSaveBody> videoSaveBodies = new List<VideoSaveBody>();
-        foreach (var myFile in myFiles)
+        try
         {
-            using (FileStream fs = myFile.OpenRead())
+            var directory = new DirectoryInfo(path);
+            var myFiles = directory.GetFiles().ToList();
+            if (graphManagers.Count != 0)
             {
-                byte[] bytes;
-                using (var memoryStream = new MemoryStream())
+                azureStorageManager.reportURL = "Report Is In Video URL";
+                ButtonHandler.dontHidePDF = true;
+                ButtonHandler.CaptureRectTransform();
+                await Task.Delay(1000);
+                var secondDirectory = new DirectoryInfo(Application.persistentDataPath);
+                FileInfo reportFile = secondDirectory
+                    .GetFiles()
+                    .FirstOrDefault(x => x.Name == "Sample.pdf");
+                myFiles.Add(reportFile);
+            }
+            List<VideoSaveBody> videoSaveBodies = new List<VideoSaveBody>();
+            foreach (var myFile in myFiles)
+            {
+                using (FileStream fs = myFile.OpenRead())
                 {
-                    fs.CopyTo(memoryStream);
-                    bytes = memoryStream.ToArray();
+                    byte[] bytes;
+                    using (var memoryStream = new MemoryStream())
+                    {
+                        fs.CopyTo(memoryStream);
+                        bytes = memoryStream.ToArray();
+                    }
+
+                    string base64 = Convert.ToBase64String(bytes);
+                    VideoSaveBody videoSaveBody = new VideoSaveBody()
+                    {
+                        FileName = myFile.Name,
+                        FileData = base64
+                    };
+                    videoSaveBodies.Add(videoSaveBody);
+                }
+            }
+            string json = JsonConvert.SerializeObject(videoSaveBodies);
+
+            // Capture metadata ONCE — this is what will be posted both on first attempt AND any retry.
+            // Prefer an existing pre-built body (from marker recovery) so retries use the original intent.
+            ReportRecordBody bodyToUse = preBuiltBody ?? azureStorageManager.BuildBasicReportBody();
+            string bodyJson = JsonConvert.SerializeObject(bodyToUse);
+
+            // Save upload marker to disk with recording path AND pre-built body
+            SaveUploadMarker(path, "uploading", bodyJson);
+
+            isUploadingVideo = true;
+            persistantCount = 1;
+            uploadVideoEvent.RemoveAllListeners();
+            uploadVideoEvent.AddListener(()=> azureStorageManager.UploadVideo(json, $"{GeneralStaticManager.GlobalVar["UserName"]}_"));
+            uploadVideoEvent.Invoke();
+        }
+        catch (Exception ex)
+        {
+            Debug.LogError($"[Upload] Failed to prepare video for upload: {ex}");
+            PopupManager.Show("Upload Failed",
+                $"Could not prepare the recording for upload.\n\nError: {ex.Message}");
+            isUploadingVideo = false;
+            persistantCount = 0;
+        }
+    }
+
+    /// <summary>
+    /// Reads the saved ReportRecordBody from the upload marker. Returns null if no marker exists
+    /// or it contains no body. Used by UploadTextCallback so PostReport uses the data the user
+    /// intended at upload time, not whatever the UI reflects by the time the callback fires.
+    /// </summary>
+    public static ReportRecordBody LoadSavedReportBody()
+    {
+        string markerPath = Path.Combine(Application.persistentDataPath, "pending_upload.json");
+        if (!File.Exists(markerPath)) return null;
+        try
+        {
+            string markerJson = File.ReadAllText(markerPath);
+            var marker = JsonConvert.DeserializeObject<Dictionary<string, string>>(markerJson);
+            if (marker == null || !marker.ContainsKey("postReportJson")) return null;
+            string bodyJson = marker["postReportJson"];
+            if (string.IsNullOrEmpty(bodyJson)) return null;
+            return JsonConvert.DeserializeObject<ReportRecordBody>(bodyJson);
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"[Upload] Failed to load saved ReportRecordBody: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Saves upload progress marker to disk for crash recovery.
+    /// state = "uploading": video files being sent to Azure (recordingPath required)
+    /// state = "posting": Azure done, PostReport in progress (postReportJson required)
+    /// </summary>
+    public static void SaveUploadMarker(string recordingPath, string state = "uploading", string postReportJson = null)
+    {
+        try
+        {
+            string markerPath = Path.Combine(Application.persistentDataPath, "pending_upload.json");
+            var marker = new Dictionary<string, string>
+            {
+                { "state", state },
+                { "recordingPath", recordingPath ?? "" },
+                { "postReportJson", postReportJson ?? "" },
+                { "timestamp", DateTime.UtcNow.ToString("o") }
+            };
+            File.WriteAllText(markerPath, JsonConvert.SerializeObject(marker));
+            Debug.Log($"[Upload] Saved upload marker — state: {state}");
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"[Upload] Failed to save upload marker: {ex.Message}");
+        }
+    }
+
+    public void CheckForPendingUpload()
+    {
+        string markerPath = Path.Combine(Application.persistentDataPath, "pending_upload.json");
+        if (!File.Exists(markerPath)) return;
+
+        try
+        {
+            var markerInfo = new FileInfo(markerPath);
+            // Discard stale markers older than 24 hours
+            if ((DateTime.UtcNow - markerInfo.LastWriteTimeUtc).TotalHours > 24)
+            {
+                File.Delete(markerPath);
+                Debug.Log("[Upload] Deleted stale upload marker (>24h old)");
+                return;
+            }
+
+            string markerJson = File.ReadAllText(markerPath);
+            var marker = JsonConvert.DeserializeObject<Dictionary<string, string>>(markerJson);
+            if (marker == null)
+            {
+                File.Delete(markerPath);
+                return;
+            }
+
+            string state = marker.ContainsKey("state") ? marker["state"] : "uploading";
+            string postReportJson = marker.ContainsKey("postReportJson") ? marker["postReportJson"] : "";
+            string savedRecordingPath = marker.ContainsKey("recordingPath") ? marker["recordingPath"] : "";
+
+            if (state == "posting" && !string.IsNullOrEmpty(postReportJson))
+            {
+                // Azure upload was done, only PostReport failed — we can fully auto-retry
+                PopupManager.Show("Previous Upload Incomplete",
+                    "Your recording was uploaded to the cloud but the report record was not saved. Would you like to save it now?",
+                    noButtonName: "Discard",
+                    okPressed: () =>
+                    {
+                        PopupManager.Show("Saving Report", "Saving your report record to the database...");
+                        APIHandler.instance.Post("UserReport/PostReport", postReportJson, onSuccess: (response) =>
+                        {
+                            ResponseWithNoObject responseWithNoObject = JsonConvert.DeserializeObject<ResponseWithNoObject>(response);
+                            if (responseWithNoObject.isSuccess)
+                            {
+                                File.Delete(markerPath);
+                                PopupManager.Show("Upload Complete",
+                                    "Your previous recording has been saved successfully! Would you like to fetch the latest data?",
+                                    "No",
+                                    okPressed: () =>
+                                    {
+                                        userReportController.DeleteUserReportJsonLocally();
+                                    },
+                                    yesButtonName: "Fetch Data");
+                            }
+                            else if (responseWithNoObject.isError)
+                            {
+                                string reasons = "";
+                                foreach (var item in responseWithNoObject.serviceErrors)
+                                    reasons += $"\n {item.code} {item.description}";
+                                PopupManager.Show("Save Failed", $"Could not save the report record (server rejected).\nReasons: {reasons}");
+                                // Server explicitly rejected — retrying with same data will fail. Delete marker.
+                                if (File.Exists(markerPath)) File.Delete(markerPath);
+                            }
+                        }, onError: (err) =>
+                        {
+                            PopupManager.Show("Save Failed", $"Could not save the report record.\nError: {err}\n\nYour data is preserved and will be retried on next launch.");
+                            // Network/transient error — keep marker so user can retry on next launch
+                        });
+                    },
+                    yesButtonName: "Save Now",
+                    noPressed: () =>
+                    {
+                        File.Delete(markerPath);
+                        PopupManager.ShowToast("Previous upload discarded");
+                    });
+            }
+            else if (state == "uploading" && !string.IsNullOrEmpty(savedRecordingPath) && Directory.Exists(savedRecordingPath))
+            {
+                // Check if recording files still exist
+                var recordingDir = new DirectoryInfo(savedRecordingPath);
+                var files = recordingDir.GetFiles();
+                if (files.Length == 0 || !files.Any(f => f.Extension == ".body" || f.Extension == ".color"))
+                {
+                    // Recording files are gone — nothing to retry
+                    File.Delete(markerPath);
+                    Debug.Log("[Upload] Upload marker points to empty recording directory, discarding");
+                    PopupManager.Show("Upload Cannot Be Recovered",
+                        "A previous recording upload didn't complete and the recording files are no longer available. The recording has been lost.",
+                        noButtonName: "",
+                        yesButtonName: "OK");
+                    return;
                 }
 
-                string base64 = Convert.ToBase64String(bytes);
-                VideoSaveBody videoSaveBody = new VideoSaveBody()
+                // Load the saved ReportRecordBody from the marker so we reuse the user's original
+                // upload-time metadata (patient, comment, etc.) on retry instead of re-reading UI.
+                ReportRecordBody savedBody = null;
+                try
                 {
-                    FileName = myFile.Name,
-                    FileData = base64
-                };
-                videoSaveBodies.Add(videoSaveBody);
+                    string savedBodyJson = marker.ContainsKey("postReportJson") ? marker["postReportJson"] : "";
+                    if (!string.IsNullOrEmpty(savedBodyJson))
+                        savedBody = JsonConvert.DeserializeObject<ReportRecordBody>(savedBodyJson);
+                }
+                catch (Exception bodyEx)
+                {
+                    Debug.LogWarning($"[Upload] Failed to parse saved body from marker: {bodyEx.Message}");
+                }
+
+                // Azure upload didn't complete — offer to retry the full upload
+                PopupManager.Show("Previous Upload Incomplete",
+                    "A previous recording upload didn't complete. Your recording files are still saved on this device. Would you like to retry the upload?",
+                    noButtonName: "Discard",
+                    okPressed: () =>
+                    {
+                        File.Delete(markerPath);
+                        if (savedBody != null)
+                            UploadVideoWithSavedBody(savedRecordingPath, savedBody);
+                        else
+                            UploadVideo(savedRecordingPath);
+                    },
+                    yesButtonName: "Retry",
+                    noPressed: () =>
+                    {
+                        File.Delete(markerPath);
+                        PopupManager.ShowToast("Previous upload discarded");
+                    });
+            }
+            else
+            {
+                // Unknown or invalid marker state
+                File.Delete(markerPath);
             }
         }
-        // foreach (FileInfo myFile in myFiles)
-        // {
-        //     VideoSaveBody videoSaveBody = new VideoSaveBody()
-        //         {
-        //             FileName = myFile.Name,
-        //             FileData = string.Empty,
-        //             FileLines = await File.ReadAllLinesAsync(Path.Combine(path, myFile.Name)),
-        //         };
-        //         videoSaveBodies.Add(videoSaveBody);
-        // }
-        string json = JsonConvert.SerializeObject(videoSaveBodies);
-        isUploadingVideo = true;
-        persistantCount = 1;
-        uploadVideoEvent.RemoveAllListeners();
-        uploadVideoEvent.AddListener(()=> azureStorageManager.UploadVideo(json, $"{GeneralStaticManager.GlobalVar["UserName"]}_"));
-        uploadVideoEvent.Invoke();
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"[Upload] Error checking upload marker: {ex.Message}");
+            try { File.Delete(markerPath); } catch { }
+        }
     }
 
     public int persistantCount;
     private void OnApplicationFocus(bool hasFocus)
     {
-        if (hasFocus)
-        {
-            if (isUploadingVideo && persistantCount!=0)
-            {
-                ReferenceManager.instance.PopupManager.Show("UploadResumed","Your upload is resumed");
-                uploadVideoEvent.Invoke();
-            }
-        }
+        // Previously, this handler re-invoked uploadVideoEvent when the app regained focus
+        // during an active upload. That caused DUPLICATE Azure blobs because it would start
+        // a second upload while the first UnityWebRequest was still alive (iOS/Android
+        // typically keep web requests alive across backgrounding).
+        //
+        // Recovery is now handled safely by CheckForPendingUpload() — called once after login
+        // — which reads the on-disk marker file. If the process was killed during upload,
+        // the marker is there and we prompt the user to retry. If the process was merely
+        // suspended, the UnityWebRequest resumes automatically when the app regains focus.
     }
 
     public bool isUploadingVideo;

@@ -393,6 +393,9 @@ public class LoginManager : MonoBehaviour
                       ReferenceManager.instance.uiManager.AdminButton.SetActive(false);
                       ReferenceManager.instance.ChangePassButton.SetActive(false);
                   }
+
+                  // Check for any pending upload from a previous session that didn't complete
+                  ReferenceManager.instance.CheckForPendingUpload();
               }
               if (signinResponse.isError)
               {

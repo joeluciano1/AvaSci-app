@@ -175,6 +175,12 @@ public class ReportDeleteBody
     public string VideoURL { get; set; }
 }
 
+public class ReportRestoreBody
+{
+    public string UserId { get; set; }
+    public long ReportId { get; set; }
+}
+
 public class DeleteAccountBody
 {
     public string UserID { get; set; }

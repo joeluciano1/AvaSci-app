@@ -24,6 +24,7 @@ public class UserReportFromDB : MonoBehaviour
     public Button PreviewButton;
     public Button HtmlButton;
     public Image ProgressImage;
+    [HideInInspector] public Image ThumbnailImage;
     public UnityWebRequest request;
 
     public TMP_Text ButtonText;
@@ -57,6 +58,9 @@ public class UserReportFromDB : MonoBehaviour
     private void Start()
     {
         // jointReadings.ForEach(x => x.VideoNameLink = ReportDescription.text.Replace("<b>Comment:</b>", ""));
+        var thumbTransform = transform.Find("Thumbnail");
+        if (thumbTransform != null)
+            ThumbnailImage = thumbTransform.GetComponent<Image>();
         ContentSizeFitter = Content.GetComponent<ContentSizeFitter>();
         if (GeneralStaticManager.GlobalVar["UserRoles"].Contains("SuperUser"))
         {
@@ -115,17 +119,9 @@ public class UserReportFromDB : MonoBehaviour
 
     public void PerformDeleteOperation()
     {
-        if (VideoURL.Contains("http"))
-        {
-            Uri uri = new Uri(VideoURL);
-            string containerName = uri.Segments[1].TrimEnd('/');
-            string blobName = uri.Segments[2];
-            AzureConnector.Instance.DeleteBlob(containerName, blobName, OnDeleteCallBack);
-        }
-        else
-        {
-            OnDeleteCallBack(true, "");
-        }
+        // Soft delete: skip Azure blob deletion so the recording can be restored.
+        // The API now marks the report as deleted instead of permanently removing it.
+        OnDeleteCallBack(true, "");
     }
     public void OnDeleteCallBack(bool success, string error, string uri = null)
     {
