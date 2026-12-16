@@ -117,6 +117,12 @@ public class PatientCaptureMode : MonoBehaviour
     /// <summary>The leg the upload's time-based readings are tagged with ("" when the clinic did not say).</summary>
     public string SelectedLeg => _side == "L" ? "Left Leg" : _side == "R" ? "Right Leg" : "";
 
+#if UNITY_EDITOR
+    /// <summary>Editor harness (PatientModeEditorTest): skip the camera in the saved-walk test.</summary>
+    public static bool NoCameraForTest;
+    public void RunSavedWalkTest() => Restart(SendSavedWalk());
+#endif
+
     /// <summary>ReferenceManager hands a finished recording here instead of opening the save sheet.</summary>
     public void OnRecorded(string path)
     {
@@ -316,8 +322,21 @@ public class PatientCaptureMode : MonoBehaviour
         float t0 = Time.unscaledTime;
         float nextLog = 0f, nextNudge = Time.unscaledTime + 2f;
         bool replayed = false;
-        while (!(rm.videoPlayingCount >= 1 && rm.ButtonHandler != null && rm.ButtonHandler.HasReadingsForAllGraphs()))
+        // A full pass: the app's own counter (videoPlayingCount) only moves when a frame lands in the last 2%
+        // of the video, which a short walk can skip (seen in the editor on a 6.4 s walk). So also count a pass
+        // when the playback got near the end and then started again from the beginning.
+        float furthest = 0f, last = 0f;
+        bool wrapped = false;
+        while (!((rm.videoPlayingCount >= 1 || wrapped) && rm.ButtonHandler != null && rm.ButtonHandler.HasReadingsForAllGraphs()))
         {
+            var vp = rm.videoPlayerView != null ? rm.videoPlayerView.VideoPlayer : null;
+            if (vp != null && vp.Duration.TotalSeconds > 0.5)
+            {
+                float f = (float)(vp.TimeElapsed.TotalSeconds / vp.Duration.TotalSeconds);
+                if (furthest >= 0.85f && f < last - 0.5f) wrapped = true;
+                furthest = Mathf.Max(furthest, f);
+                last = f;
+            }
             if (Time.unscaledTime - t0 > ReadingsTimeout)
             {
                 LogPlayback("gave up");
@@ -325,7 +344,7 @@ public class PatientCaptureMode : MonoBehaviour
                 yield break;
             }
             if (Time.unscaledTime >= nextLog) { LogPlayback("waiting"); nextLog = Time.unscaledTime + 3f; }
-            if (Time.unscaledTime >= nextNudge) { nextNudge = Time.unscaledTime + 2f; KeepPlaybackRunning(ref replayed); }
+            if (Time.unscaledTime >= nextNudge) { nextNudge = Time.unscaledTime + 2f; KeepPlaybackRunning(ref replayed, wrapped); }
             yield return null;
         }
         LogPlayback("ready");
@@ -369,6 +388,20 @@ public class PatientCaptureMode : MonoBehaviour
         Debug.Log($"[PatientMode] saved walk: {files.Count} files");
 
         // The same capture screen and gait measurements as a recording.
+#if UNITY_EDITOR
+        if (NoCameraForTest)
+        {
+            // Editor harness: what the New capture button does, minus opening the Mac's camera (show the
+            // capture screen first, so its components exist, then reset it).
+            var screen = FindOnCanvas(GraphRecordingPath);
+            if (screen != null) screen.gameObject.SetActive(true);
+            var reports = FindOnCanvas("AppContainer/Body/Screen1 (Off)/ReportsSection");
+            if (reports != null) reports.gameObject.SetActive(false);
+            yield return null;
+            rm.userReportController.ReallyCreateNew();
+        }
+        else
+#endif
         if (!InvokeButton(CreateNewButtonPath))
         {
             Fail("The capture screen could not be opened.", "Please close the app, open it again and try once more.");
@@ -451,7 +484,7 @@ public class PatientCaptureMode : MonoBehaviour
 
     // Resumes a paused playback; starts it if it is not running yet, or once more after a full pass that
     // left a graph empty.
-    private static void KeepPlaybackRunning(ref bool replayed)
+    private static void KeepPlaybackRunning(ref bool replayed, bool passDone)
     {
         var rm = ReferenceManager.instance;
         var pv = rm != null ? rm.videoPlayerView : null;
@@ -462,9 +495,9 @@ public class PatientCaptureMode : MonoBehaviour
             pv.OnPausePlayback();
             Debug.Log("[PatientMode] playback was paused; resumed it");
         }
-        else if (!player.IsPlaying && (rm.videoPlayingCount == 0 || !replayed))
+        else if (!player.IsPlaying && ((rm.videoPlayingCount == 0 && !passDone) || !replayed))
         {
-            if (rm.videoPlayingCount >= 1) replayed = true;
+            if (rm.videoPlayingCount >= 1 || passDone) replayed = true;
             pv.Play();
             Debug.Log($"[PatientMode] playback was not running (count {rm.videoPlayingCount}); started it");
         }
