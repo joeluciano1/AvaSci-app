@@ -4,9 +4,11 @@ using System.Collections.Generic;
 using LightBuzz.AvaSci.Measurements;
 using LightBuzz.AvaSci.UI;
 using LightBuzz.BodyTracking;
+using Newtonsoft.Json;
 using TMPro;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityEngine.Networking;
 using UnityEngine.UI;
 using Color = UnityEngine.Color;
 
@@ -35,6 +37,13 @@ public class PatientCaptureMode : MonoBehaviour
     private const string CaptureBackPath = GraphRecordingPath + "/GaitMeasures/MainPanel/LightBuzzPanel/Header/Back";
     private const string GaitSectionName = "Gait Analysis Joints";
     private const string LastSentPref = "PatientMode.LastSent";
+
+    // Test patients only (subject ID starting with "PreOp Test"): send a saved walk instead of recording one,
+    // to check the measure-and-send path without walking. Research capture #726, Joe's own "Jl gait good".
+    private const string TestSubjectPrefix = "PreOp Test";
+    private const string SavedWalkUrl =
+        "https://avascivideostorage.blob.core.windows.net/avascistoragecontainer/joeavascicom_-1778168408108639137652081087050.txt";
+    private const string SavedWalkName = "research capture #726 (Jl gait good)";
 
     private const int CountdownSeconds = 10;
     private const float RecordSeconds = 20f;
@@ -178,6 +187,8 @@ public class PatientCaptureMode : MonoBehaviour
         });
         if (!string.IsNullOrEmpty(last)) Ui.Body(p, "Last walk sent: " + last, small: true);
         Ui.Button(p, "Start", true, () => Restart(Capture()));
+        if (_subjectId.StartsWith(TestSubjectPrefix, StringComparison.OrdinalIgnoreCase))
+            Ui.Button(p, "Test: send a saved walk", false, () => Restart(SendSavedWalk()));
         Ui.Button(p, "Sign out", false, SignOut);
         Ui.Show(p);
     }
@@ -290,10 +301,19 @@ public class PatientCaptureMode : MonoBehaviour
             }
             yield return null;
         }
+        yield return MeasureAndSend(inFrame,
+            "Patient self-capture (walk), recorded on the patient's own phone. Whole body in view at the start: "
+            + (inFrame ? "yes" : "no") + ".");
+    }
+
+    /// <summary>Waits until the playback has filled every gait graph, then sends the walk.</summary>
+    private IEnumerator MeasureAndSend(bool inFrame, string comment)
+    {
+        var rm = ReferenceManager.instance;
         // The AI Pro device test (26 Nov 2026) once recorded a tracked walk but timed out here with the
         // player at 0:00, so: keep the playback running, play it once more if a graph is still empty after
         // the first pass, and log what was missing either way.
-        t0 = Time.unscaledTime;
+        float t0 = Time.unscaledTime;
         float nextLog = 0f, nextNudge = Time.unscaledTime + 2f;
         bool replayed = false;
         while (!(rm.videoPlayingCount >= 1 && rm.ButtonHandler != null && rm.ButtonHandler.HasReadingsForAllGraphs()))
@@ -310,9 +330,67 @@ public class PatientCaptureMode : MonoBehaviour
         }
         LogPlayback("ready");
 
-        _comment = "Patient self-capture (walk), recorded on the patient's own phone. Whole body in view at the start: "
-                   + (inFrame ? "yes" : "no") + ".";
+        _comment = comment;
         yield return Send(inFrame);
+    }
+
+    /// <summary>
+    /// Test patients only: downloads a saved walk and sends it through the same capture screen, measurements
+    /// and upload as a recorded one (the way the app opens a saved capture for "Watch").
+    /// </summary>
+    private IEnumerator SendSavedWalk()
+    {
+        var rm = ReferenceManager.instance;
+        _recordedPath = null;
+        _uploadOk = null;
+        Ui.Show(Ui.Message("Getting a saved walk", "Downloading a recorded walk to test with (about 40 MB).", spinner: true));
+        if (LeaveCaptureScreen()) yield return new WaitForSecondsRealtime(0.6f);
+
+        string json;
+        using (var req = UnityWebRequest.Get(SavedWalkUrl))
+        {
+            req.timeout = 300;
+            yield return req.SendWebRequest();
+            if (req.result != UnityWebRequest.Result.Success)
+            {
+                Fail("The saved walk could not be downloaded.", req.error);
+                yield break;
+            }
+            json = req.downloadHandler.text;
+        }
+        List<VideoSaveBody> files = null;
+        try { files = JsonConvert.DeserializeObject<List<VideoSaveBody>>(json); }
+        catch (Exception ex) { Debug.LogWarning("[PatientMode] saved walk: " + ex.Message); }
+        if (files == null || files.Count == 0)
+        {
+            Fail("The saved walk could not be read.", "Please try again.");
+            yield break;
+        }
+        Debug.Log($"[PatientMode] saved walk: {files.Count} files");
+
+        // The same capture screen and gait measurements as a recording.
+        if (!InvokeButton(CreateNewButtonPath))
+        {
+            Fail("The capture screen could not be opened.", "Please close the app, open it again and try once more.");
+            yield break;
+        }
+        float t0 = Time.unscaledTime;
+        while (!rm.isDone && rm.sensorTypeDropDown != null && rm.sensorTypeDropDown.value != 1
+               && Time.unscaledTime - t0 < LidarDecisionTimeout)
+            yield return null;
+        yield return new WaitForSecondsRealtime(0.5f);
+        if (!SelectGaitMeasurements())
+        {
+            Fail("The walk measurements could not be set up.", "Please close the app, open it again and try once more.");
+            yield break;
+        }
+
+        // Write the files into the recording folder and play them, as "Watch" does.
+        Ui.Show(Ui.Message("Measuring the saved walk", "Please keep the app open.", spinner: true));
+        rm.userReportController.CreateFileAndView(0, files, "", _loginName);
+        _recordedPath = System.IO.Path.Combine(Application.persistentDataPath, "Video");
+        yield return new WaitForSecondsRealtime(3f);
+        yield return MeasureAndSend(true, "TEST: saved walk sent through patient mode (" + SavedWalkName + "), not a new recording.");
     }
 
     /// <summary>Uploads the recorded walk and shows the result. Also used by "Send again".</summary>
@@ -534,8 +612,10 @@ public class PatientCaptureMode : MonoBehaviour
 
     private static string FirstName(string name)
     {
-        if (string.IsNullOrWhiteSpace(name)) return "";
-        string first = name.Trim().Split(new[] { ' ', '.', '_' }, StringSplitOptions.RemoveEmptyEntries)[0];
+        // Patients added by a clinic get their email's first part as their name ("jsmith1975"), so only
+        // greet by name when it looks like a real full name ("Maria Rossi").
+        if (string.IsNullOrWhiteSpace(name) || !name.Trim().Contains(" ")) return "";
+        string first = name.Trim().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)[0];
         if (first.Length == 0 || char.IsDigit(first[0])) return "";
         return char.ToUpperInvariant(first[0]) + first.Substring(1);
     }
