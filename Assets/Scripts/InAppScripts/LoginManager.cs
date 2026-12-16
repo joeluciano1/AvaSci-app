@@ -55,7 +55,10 @@ public class LoginManager : MonoBehaviour
     #region Login And Signup
     public void Logout()
     {
+        int preferLidar = PlayerPrefs.GetInt(ReferenceManager.PreferLidarPref, -1);
+        PatientCaptureMode.End();
         PlayerPrefs.DeleteAll();
+        if (preferLidar >= 0) PlayerPrefs.SetInt(ReferenceManager.PreferLidarPref, preferLidar);
         PlayerPrefs.SetInt(StringConstants.FIRSTTIMEAPPRUN, 1);
         ReferenceManager.instance.LoadingManager.Show("Logging You Out");
         GeneralStaticManager.GlobalVar.Clear();
@@ -341,10 +344,15 @@ public class LoginManager : MonoBehaviour
                           return;
                       }
                   }
-                  ReferenceManager.instance.PopupManager.Show($"Welcome {signinResponse.result.UserName}!", $"You have successfully signed in\n{signinResponse.result.SpecialMessage}");
+                  bool patientMode = signinResponse.result.PatientMode;
+                  if (!patientMode)
+                      ReferenceManager.instance.PopupManager.Show($"Welcome {signinResponse.result.UserName}!", $"You have successfully signed in\n{signinResponse.result.SpecialMessage}");
                   StringConstants.TOKEN = signinResponse.result.token;
                   Debug.Log("Iske Ander Patient: " + signinResponse.result.patients.Count);
-                  GeneralStaticManager.GlobalVar.Add("UserName", signinResponse.result.UserName);
+                  // Patient mode uploads under the sign-in name; UserName is the full name when one is set.
+                  GeneralStaticManager.GlobalVar.Add("UserName", patientMode && !string.IsNullOrEmpty(signinResponse.result.LoginName)
+                      ? signinResponse.result.LoginName
+                      : signinResponse.result.UserName);
                   GeneralStaticManager.GlobalVar.Add("SubjectId", signinResponse.result.SubjectID);
                   GeneralStaticManager.GlobalVar.Add("UserRoles", string.Join(',', signinResponse.result.Roles));
                   GeneralStaticManager.GlobalVar.Add("UserAge", signinResponse.result.Age);
@@ -364,8 +372,8 @@ public class LoginManager : MonoBehaviour
                       ReferenceManager.instance.AddNewPatientButton.SetActive(false);
                       ReferenceManager.instance.clinicsButton.SetActive(false);
                       isPatientLoggedIn = true;
-                      if (string.IsNullOrEmpty(signinResponse.result.Age) ||
-                          string.IsNullOrEmpty(signinResponse.result.Gender))
+                      if (!patientMode && (string.IsNullOrEmpty(signinResponse.result.Age) ||
+                          string.IsNullOrEmpty(signinResponse.result.Gender)))
                       {
                           ReferenceManager.instance.SignupPanel.SetActive(true);
                       }
@@ -392,6 +400,17 @@ public class LoginManager : MonoBehaviour
                   {
                       ReferenceManager.instance.uiManager.AdminButton.SetActive(false);
                       ReferenceManager.instance.ChangePassButton.SetActive(false);
+                  }
+
+                  // Patient mode first, so a walk left unsent last time is sent again without a popup.
+                  if (patientMode)
+                  {
+                      PatientCaptureMode.Begin(signinResponse.result);
+                  }
+                  else
+                  {
+                      PatientCaptureMode.End();
+                      HomePatientForm.Install(); // clinicians can add a patient who records at home
                   }
 
                   // Check for any pending upload from a previous session that didn't complete

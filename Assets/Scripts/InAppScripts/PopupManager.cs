@@ -23,7 +23,12 @@ public class PopupManager : MonoBehaviour
     public TMP_Text ToastText;
     public async void Show(string heading, string content,string noButtonName = "", System.Action okPressed = null, string yesButtonName = "Yes",System.Action noPressed = null )
     {
-    
+        if (PatientCaptureMode.Active)
+        {
+            // Patient mode draws its own screens over the app; a popup underneath could never be answered.
+            Debug.Log($"[PatientMode] popup not shown: {heading}: {content}");
+            return;
+        }
         Debug.Log("Popup Message: " + content);
         gameObject.SetActive(true);
         HeadingText.text = heading;
@@ -65,6 +70,7 @@ public class PopupManager : MonoBehaviour
 
     public void ShowToast(string content)
     {
+        if (PatientCaptureMode.Active) return;
         Toast.SetActive(true);
         ToastText.text = content;
     }

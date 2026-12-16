@@ -88,6 +88,14 @@ public class SignInResult
     public List<Patient> patients { get; set; }
     public List<Clinic> clinics { get; set; }
 	public List<Doctor> doctors { get; set; }
+	// Patient mode (server Dec 2026). Older servers leave these empty, so PatientMode stays false.
+	public bool PatientMode { get; set; }
+	public string LoginName { get; set; }
+	public string PatientGroupName { get; set; }
+	public string PatientSubGroupName { get; set; }
+	public string PatientClinicName { get; set; }
+	public string PatientDoctorName { get; set; }
+	public string PatientAffectedSide { get; set; }
 }
 public class Patient
 	{

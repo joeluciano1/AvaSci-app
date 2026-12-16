@@ -320,7 +320,12 @@ namespace FastForward.CAS
             string timestamp = useMillis ? "-" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString()+DateTimeOffset.UtcNow.Ticks : "";
             string fullFileName = $"{fileName}{timestamp}.txt"; // Change extension if needed
 
-            string saas = "sp=racwdli&st=2025-03-25T11:53:05Z&se=2027-02-01T19:53:05Z&sv=2024-11-04&sr=c&sig=A1D3oHtaf0cMEuPaC%2BS%2ByLzq0ABgsjMz2AMcRm4kL%2F4%3D";
+            // Upload-only token (create + write, no read/list/delete), valid to 2031-12-31, minted 2026-12-16
+            // because the old full-rights one ended 2027-02-01. Reading needs no token: the container is public.
+            // Kept out of git: Assets/Resources/Private/UploadToken.txt (copy in the patient-mode kit).
+            var tokenAsset = Resources.Load<TextAsset>("Private/UploadToken");
+            string saas = tokenAsset != null ? tokenAsset.text.Trim() : "";
+            if (string.IsNullOrEmpty(saas)) Debug.LogError("[Upload] Private/UploadToken is missing from Resources; large uploads will fail.");
 
             string blobUri = $"{containerName}/{fullFileName}";
             string uri = $"https://{_accountName}.blob.core.windows.net/{blobUri}?{saas}";
@@ -491,7 +496,9 @@ namespace FastForward.CAS
                     else
                     {
                         Debug.Log($"Upload complete! File: {fileName}");
-                        uploadCallback?.Invoke(true, null, uri);
+                        // Store the plain blob address: the token is only for writing, and a saved link with a
+                        // token in it stops working when the token ends (the container is publicly readable).
+                        uploadCallback?.Invoke(true, null, uri.Split('?')[0]);
                     }
                 }
             }

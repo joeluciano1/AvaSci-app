@@ -56,6 +56,49 @@ public class ButtonHandler : MonoBehaviour
         }
         
     }
+    /// <summary>
+    /// True when every graph on screen has samples behind it in GeneralStaticManager.GraphsReadings.
+    /// Ticking a measurement builds its graph at once, but readings only accumulate while the capture
+    /// plays back, so patient mode waits for this before it uploads.
+    /// </summary>
+    public bool HasReadingsForAllGraphs()
+    {
+        var readings = GeneralStaticManager.GraphsReadings;
+        if (readings == null) return false;
+        foreach (GraphManager gm in ReferenceManager.instance.graphManagers)
+        {
+            if (gm == null) continue;
+            if (!HasSamples(readings, gm.JointType)) return false;
+            if (gm.SecondJointType != MeasurementType.None && !HasSamples(readings, gm.SecondJointType))
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>The graphs that have no readings yet (for logging).</summary>
+    public List<string> MissingReadings()
+    {
+        var missing = new List<string>();
+        var readings = GeneralStaticManager.GraphsReadings;
+        foreach (GraphManager gm in ReferenceManager.instance.graphManagers)
+        {
+            if (gm == null) continue;
+            if (readings == null || !HasSamples(readings, gm.JointType)) missing.Add(gm.JointType.ToString());
+            if (gm.SecondJointType != MeasurementType.None && (readings == null || !HasSamples(readings, gm.SecondJointType)))
+                missing.Add(gm.SecondJointType.ToString());
+        }
+        return missing;
+    }
+
+    private static bool HasSamples(Dictionary<string, List<float>> readings, MeasurementType joint)
+    {
+        string key = Enum.GetName(typeof(MeasurementType), joint);
+        return !string.IsNullOrEmpty(key)
+            && readings.TryGetValue(key, out var samples)
+            && samples != null
+            && samples.Count > 0;
+    }
+
     public List<GraphData> graphDatas = new List<GraphData>();
     public void GeneratePDFTest()
     {
@@ -129,8 +172,16 @@ public class ButtonHandler : MonoBehaviour
         TestButton(graphDatas);
     }
 
+    /// <summary>
+    /// True while the graphs are being screenshotted for the PDF (from CaptureRectTransform until
+    /// Sample.pdf is written). Patient mode hides its screen meanwhile, since the shots read the screen,
+    /// and the upload waits for it instead of a fixed second.
+    /// </summary>
+    public static bool CapturingGraphs;
+
     public async void CaptureRectTransform()
     {
+        CapturingGraphs = true;
         if (ReferenceManager.instance.GraphMinimizer.GraphToResize.preferredHeight == 0)
         {
             GraphPanelButton.onValueChanged.Invoke(true);
@@ -177,8 +228,15 @@ public class ButtonHandler : MonoBehaviour
             graphManager.GraphImage = Resize(GraphImage, 446, 288);
         }
         ReferenceManager.instance.LoadingManager.Show("Generating PDF Report for you");
-        GeneratePDFTest();
-        MainCanvas.renderMode = RenderMode.ScreenSpaceCamera;
+        try
+        {
+            GeneratePDFTest();
+        }
+        finally
+        {
+            MainCanvas.renderMode = RenderMode.ScreenSpaceCamera;
+            CapturingGraphs = false;
+        }
     }
 
     public async void TestButton(List<GraphData> graphDatas)

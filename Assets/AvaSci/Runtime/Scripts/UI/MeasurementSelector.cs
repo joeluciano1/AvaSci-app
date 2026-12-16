@@ -30,6 +30,9 @@ namespace LightBuzz.AvaSci.UI
         private readonly HashSet<MeasurementType> _selectedMeasurements =
             new HashSet<MeasurementType>();
 
+        /// <summary>How many measurements are ticked (patient mode checks its gait selection took).</summary>
+        public int SelectedMeasurementCount => _selectedMeasurements.Count;
+
         private bool _listExpanded = false;
 
         /// <summary>

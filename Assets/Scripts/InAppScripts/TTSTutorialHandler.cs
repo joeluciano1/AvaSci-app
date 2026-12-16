@@ -22,7 +22,7 @@ public class TTSTutorialHandler : MonoBehaviour
     
     public void NextLine(string speachLine)
     {
-        if (skip)
+        if (skip || PatientCaptureMode.Active)
             return;
         LmntSpeech.dialogue = speachLine;
         StartCoroutine(LmntSpeech.Talk());

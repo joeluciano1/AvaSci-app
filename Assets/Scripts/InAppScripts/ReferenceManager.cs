@@ -192,7 +192,13 @@ public class ReferenceManager : MonoBehaviour
         {
             DebugButton.SetActive(false);
         }
+        // Remember the camera picked in the menu, so LiDAR stays off for someone who chose the normal camera.
+        if (sensorTypeDropDown != null)
+            sensorTypeDropDown.onValueChanged.AddListener(v => { PlayerPrefs.SetInt(PreferLidarPref, v == 1 ? 1 : 0); PlayerPrefs.Save(); });
     }
+
+    /// <summary>PlayerPrefs key: 1 (default) = use LiDAR when the device has it, 0 = the user picked the normal camera.</summary>
+    public const string PreferLidarPref = "PreferLidar";
 
     public void CleareVarusValgus(bool value = false)
     {
@@ -209,18 +215,11 @@ public class ReferenceManager : MonoBehaviour
         {
             LoadingManager.Show("Setting Up Lidar Camera Please Wait...");
             await System.Threading.Tasks.Task.Delay(2000);
-            if (LidarCount != 0)
+            // LiDAR turns on by itself on devices that have it (Dr. Dundon's team asked, Dec 2026),
+            // instead of asking every time. Choosing the normal camera in the menu is remembered.
+            if (LidarCount != 0 && PlayerPrefs.GetInt(PreferLidarPref, 1) == 1)
             {
-                PopupManager.Show(
-                    "Lidar Detected",
-                    "Would you like to switch to lidar camera?",
-                    noButtonName:"No",
-                    okPressed: () =>
-                    {
-                        sensorTypeDropDown.value = 1;
-                    }
-                    
-                );
+                sensorTypeDropDown.value = 1;
             }
             isDone = true;
             LoadingManager.Hide();
@@ -485,6 +484,13 @@ public class ReferenceManager : MonoBehaviour
 
     private void Update()
     {
+        if (videoRecorded && PatientCaptureMode.Active)
+        {
+            // Patient mode: no save sheet; patient mode measures and uploads the walk itself.
+            videoRecorded = false;
+            PatientCaptureMode.Instance.OnRecorded(recorderPath);
+            return;
+        }
         if (videoRecorded)
         {
             if (!string.IsNullOrEmpty(GeneralStaticManager.GlobalVar["SubjectId"]))
@@ -531,6 +537,7 @@ public class ReferenceManager : MonoBehaviour
         {
             PopupManager.Show("Upload In Progress",
                 "Another recording is already being uploaded. Please wait for it to finish before starting a new upload.");
+            AzureStorageManager.RaiseUploadFinished(false, "Another recording is still being sent. Please wait a moment and try again.");
             return;
         }
         try
@@ -543,11 +550,16 @@ public class ReferenceManager : MonoBehaviour
                 ButtonHandler.dontHidePDF = true;
                 ButtonHandler.CaptureRectTransform();
                 await Task.Delay(1000);
+                // The graph screenshots take a frame or two per graph; wait for the PDF instead of
+                // assuming one second was enough (up to 30 s).
+                for (int waited = 0; ButtonHandler.CapturingGraphs && waited < 30000; waited += 100)
+                    await Task.Delay(100);
                 var secondDirectory = new DirectoryInfo(Application.persistentDataPath);
                 FileInfo reportFile = secondDirectory
                     .GetFiles()
                     .FirstOrDefault(x => x.Name == "Sample.pdf");
-                myFiles.Add(reportFile);
+                if (reportFile != null)
+                    myFiles.Add(reportFile);
             }
             List<VideoSaveBody> videoSaveBodies = new List<VideoSaveBody>();
             foreach (var myFile in myFiles)
@@ -593,6 +605,7 @@ public class ReferenceManager : MonoBehaviour
                 $"Could not prepare the recording for upload.\n\nError: {ex.Message}");
             isUploadingVideo = false;
             persistantCount = 0;
+            AzureStorageManager.RaiseUploadFinished(false, "The recording could not be prepared for sending.");
         }
     }
 
@@ -678,7 +691,7 @@ public class ReferenceManager : MonoBehaviour
             if (state == "posting" && !string.IsNullOrEmpty(postReportJson))
             {
                 // Azure upload was done, only PostReport failed — we can fully auto-retry
-                PopupManager.Show("Previous Upload Incomplete",
+                AskOrRetryByItself("Previous Upload Incomplete",
                     "Your recording was uploaded to the cloud but the report record was not saved. Would you like to save it now?",
                     noButtonName: "Discard",
                     okPressed: () =>
@@ -753,7 +766,7 @@ public class ReferenceManager : MonoBehaviour
                 }
 
                 // Azure upload didn't complete — offer to retry the full upload
-                PopupManager.Show("Previous Upload Incomplete",
+                AskOrRetryByItself("Previous Upload Incomplete",
                     "A previous recording upload didn't complete. Your recording files are still saved on this device. Would you like to retry the upload?",
                     noButtonName: "Discard",
                     okPressed: () =>
@@ -782,6 +795,22 @@ public class ReferenceManager : MonoBehaviour
             Debug.LogWarning($"[Upload] Error checking upload marker: {ex.Message}");
             try { File.Delete(markerPath); } catch { }
         }
+    }
+
+    /// <summary>
+    /// The "Previous Upload Incomplete" question. Patient mode shows no popups, so there a walk
+    /// left unsent last time is sent again by itself.
+    /// </summary>
+    private void AskOrRetryByItself(string heading, string content, string noButtonName = "", Action okPressed = null,
+        string yesButtonName = "Yes", Action noPressed = null)
+    {
+        if (PatientCaptureMode.Active && okPressed != null)
+        {
+            Debug.Log("[PatientMode] " + heading + ": sending it again by itself");
+            okPressed();
+            return;
+        }
+        PopupManager.Show(heading, content, noButtonName, okPressed, yesButtonName, noPressed);
     }
 
     public int persistantCount;

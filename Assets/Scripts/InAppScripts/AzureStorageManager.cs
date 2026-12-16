@@ -48,6 +48,19 @@ public class AzureStorageManager : MonoBehaviour
     /// Returns ReportRecordBody WITHOUT VideoURL (Azure assigns that after upload) and WITHOUT
     /// TimeBasedReadings (those come from CSV + consent panel after Azure upload).
     /// </summary>
+    /// <summary>
+    /// Raised once for every upload, on every way it can end: true when the report record was saved,
+    /// false with a short reason the patient can read otherwise. Patient mode waits on this.
+    /// </summary>
+    public static event Action<bool, string> UploadFinished;
+
+    public static void RaiseUploadFinished(bool ok, string message)
+    {
+        Debug.Log($"[Upload] finished: ok={ok} {message}");
+        try { UploadFinished?.Invoke(ok, message); }
+        catch (Exception ex) { Debug.LogWarning("[Upload] UploadFinished listener failed: " + ex.Message); }
+    }
+
     public ReportRecordBody BuildBasicReportBody()
     {
         string comment = ReferenceManager.instance.commentQuestionnaire.CommentInputField.text;
@@ -87,6 +100,13 @@ public class AzureStorageManager : MonoBehaviour
             SubjectId = resolvedSubjectId,
             ReportId = selectedVideo != null ? selectedVideo.videoId : 0
         };
+
+        if (PatientCaptureMode.Active)
+        {
+            // Patient mode: the patient's own walk, under their own sign-in. The server files it under the
+            // group, sub-group and doctor the clinic chose when it added the patient.
+            PatientCaptureMode.Instance.FillReportBody(body);
+        }
 
         // Snapshot joint readings from ButtonHandler.graphDatas
         foreach (var item in ReferenceManager.instance.ButtonHandler.graphDatas)
@@ -219,18 +239,23 @@ public class AzureStorageManager : MonoBehaviour
                     string theCSVJson =
                         await GeneralStaticManager.ConvertCsvStringToJson(ReferenceManager.instance.LightBuzzMain
                             .GenerateCSVString());
-                    ReferenceManager.instance.UserUploadLegConsentPanel.gameObject.SetActive(true);
-                    while (!ReferenceManager.instance.UserUploadLegConsentPanel.LeftToggle.isOn && !ReferenceManager.instance.UserUploadLegConsentPanel.RightToggle.isOn)
+                    // Patient mode never asks which leg: the clinic set the operated side when it added the patient.
+                    string patientLeg = PatientCaptureMode.Active ? PatientCaptureMode.Instance.SelectedLeg : null;
+                    if (patientLeg == null)
                     {
-                        await Task.Delay(100);
+                        ReferenceManager.instance.UserUploadLegConsentPanel.gameObject.SetActive(true);
+                        while (!ReferenceManager.instance.UserUploadLegConsentPanel.LeftToggle.isOn && !ReferenceManager.instance.UserUploadLegConsentPanel.RightToggle.isOn)
+                        {
+                            await Task.Delay(100);
+                        }
+                        ReferenceManager.instance.UserUploadLegConsentPanel.gameObject.SetActive(false);
                     }
-                    ReferenceManager.instance.UserUploadLegConsentPanel.gameObject.SetActive(false);
                     reportRecordBody.TimeBasedReadings = JsonConvert.DeserializeObject<List<TimeBasedReadingRequest>>(theCSVJson) ?? new List<TimeBasedReadingRequest>();
                     reportRecordBody.TimeBasedReadings.ForEach(x =>
                     {
                         x.UserName = resolvedUserName;
                         x.ReportsRecordId = ReferenceManager.instance.SelectedVideoID;
-                        x.SelectedLeg = ReferenceManager.instance.UserUploadLegConsentPanel.LeftToggle.isOn ? "Left Leg" : "Right Leg";
+                        x.SelectedLeg = patientLeg ?? (ReferenceManager.instance.UserUploadLegConsentPanel.LeftToggle.isOn ? "Left Leg" : "Right Leg");
                     });
                     ReferenceManager.instance.UserUploadLegConsentPanel.LeftToggle.isOn = false;
                     ReferenceManager.instance.UserUploadLegConsentPanel.RightToggle.isOn = false;
@@ -271,6 +296,7 @@ public class AzureStorageManager : MonoBehaviour
                         ReferenceManager.instance.UploadingImage.transform.GetChild(1).GetComponent<TMP_Text>().text = AzureConnector.Instance.NumberOfVideosUploading.ToString();
                         PlayerPrefs.SetString("LastVidURL", uri);
                         ClearUploadState();
+                        RaiseUploadFinished(true, "");
                     }
                     if (responseWithNoObject.isError)
                     {
@@ -287,6 +313,11 @@ public class AzureStorageManager : MonoBehaviour
                         }
                         ReferenceManager.instance.UploadingImage.transform.GetChild(1).GetComponent<TMP_Text>().text = AzureConnector.Instance.NumberOfVideosUploading.ToString();
                         ClearUploadState();
+                        RaiseUploadFinished(false, "The server did not accept the walk." + reasons);
+                    }
+                    else if (!responseWithNoObject.isSuccess)
+                    {
+                        RaiseUploadFinished(false, "The server did not answer as expected.");
                     }
                 }, onError: (error) =>
                 {
@@ -299,6 +330,7 @@ public class AzureStorageManager : MonoBehaviour
                     ReferenceManager.instance.UploadingImage.transform.GetChild(1).GetComponent<TMP_Text>().text = AzureConnector.Instance.NumberOfVideosUploading.ToString();
                     // Network/timeout error — keep marker so user can retry on next launch
                     ClearUploadInMemoryState();
+                    RaiseUploadFinished(false, "The connection dropped while sending.");
                 });
 
             }
@@ -329,6 +361,7 @@ public class AzureStorageManager : MonoBehaviour
                     ReferenceManager.instance.UploadingImage.gameObject.SetActive(false);
                 }
                 ReferenceManager.instance.UploadingImage.transform.GetChild(1).GetComponent<TMP_Text>().text = AzureConnector.Instance.NumberOfVideosUploading.ToString();
+                RaiseUploadFinished(false, "The video could not be sent. Check the internet connection.");
             }
             reportURL = "";
         }
@@ -351,6 +384,7 @@ public class AzureStorageManager : MonoBehaviour
             else
                 ClearUploadState(); // Azure never succeeded — no recovery possible, clean up fully
             reportURL = "";
+            RaiseUploadFinished(false, "Something went wrong while sending.");
         }
     }
 

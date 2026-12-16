@@ -266,6 +266,10 @@ public class AddClinicPatientBody
         public string? Diabetes { get; set; }
         public string? Hypertension { get; set; }
         public string? SmokingStatus { get; set; }
+        // Patient mode: the clinic adds a patient who records their own walks at home.
+        public string GroupName { get; set; }
+        public string SubGroupName { get; set; }
+        public string AffectedSide { get; set; } // "L" or "R"
     }
     
 public class ShareRecordingRequest

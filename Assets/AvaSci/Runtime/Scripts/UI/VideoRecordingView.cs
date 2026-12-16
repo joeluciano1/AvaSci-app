@@ -210,6 +210,7 @@ namespace LightBuzz.AvaSci.UI
 
             if (_canceled)
             {
+                _saving = false;
                 _recordButton.SetState(RecordingState.Default);
                 _loading.SetActive(false);
                 _canceled = false;
@@ -220,6 +221,7 @@ namespace LightBuzz.AvaSci.UI
 
             if (_completed)
             {
+                _saving = false;
                 _recordButton.SetState(RecordingState.Default);
                 _loading.SetActive(false);
                 _completed = false;
@@ -384,11 +386,17 @@ namespace LightBuzz.AvaSci.UI
             _recorder.Start();
         }
 
+        private bool _saving;
+
+        /// <summary>True from the start of a recording until it has finished saving (or was canceled).</summary>
+        public bool IsBusy => (_recorder != null && _recorder.IsRecording) || _saving;
+
         /// <summary>
         /// Stops the recording.
         /// </summary>
         public void OnStop()
         {
+            _saving = true;
             _recordButton.SetState(RecordingState.Saving);
             _loading.SetActive(true);
 

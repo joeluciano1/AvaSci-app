@@ -70,3 +70,7 @@ crashlytics-build.properties
 # Temporary auto-generated Android Assets
 /[Aa]ssets/[Ss]treamingAssets/aa.meta
 /[Aa]ssets/[Ss]treamingAssets/aa/*
+
+# Upload token for blob storage (secret, kept out of git; copy in ~/Downloads/avasci-research-patient-mode-kit/upload-sas.txt)
+Assets/Resources/Private/
+Assets/Resources/Private.meta
