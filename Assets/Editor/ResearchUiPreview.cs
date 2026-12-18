@@ -48,7 +48,7 @@ public static class ResearchUiPreview
                 var pcm = go.AddComponent<PatientCaptureMode>();
                 var ui = NewUi("PatientModeCanvas");
                 typeof(PatientCaptureMode).GetField("_ui", flags).SetValue(pcm, ui);
-                typeof(PatientCaptureMode).GetField("_firstName", flags).SetValue(pcm, "Maria");
+                typeof(PatientCaptureMode).GetField("_firstName", flags).SetValue(pcm, "");
                 typeof(PatientCaptureMode).GetMethod("ShowHomePage", flags).Invoke(pcm, null);
                 Snap(ui, cam, Path.Combine(outDir, "1-patient-start.png"), new Color32(0x22, 0x22, 0x22, 255));
                 Snap(ui, cam, Path.Combine(outDir, "1b-patient-start-bottom.png"), new Color32(0x22, 0x22, 0x22, 255), scrollToBottom: true);
@@ -80,6 +80,30 @@ public static class ResearchUiPreview
                 ui.Button(p, "Back", false, null);
                 ui.Show(p);
                 Snap(ui, cam, Path.Combine(outDir, "4-not-sent.png"), Color.black);
+                UnityEngine.Object.DestroyImmediate(ui.gameObject);
+            }
+            // 4b. Thank you (as PatientCaptureMode.Send shows it)
+            {
+                var ui = NewUi("ThankYou");
+                var p = ui.NewPage();
+                ui.Title(p, "Thank you");
+                ui.Body(p, "Your walk was sent to your care team. You can close the app now.");
+                ui.Button(p, "Done", true, null);
+                ui.Button(p, "Record again", false, null);
+                ui.Show(p);
+                Snap(ui, cam, Path.Combine(outDir, "4b-thank-you.png"), Color.black);
+                UnityEngine.Object.DestroyImmediate(ui.gameObject);
+            }
+            // 4c. Patient added (as HomePatientForm.Submit shows it)
+            {
+                var ui = NewUi("Added");
+                var p = ui.NewPage();
+                ui.Title(p, "Patient added");
+                ui.Body(p, "We emailed name@example.com their sign-in details.");
+                ui.Body(p, "They install the Research Project AvaSci app on their iPhone and sign in. The app then shows them how to record their walk, and each walk they send appears here under Pre-op > Varus.");
+                ui.Button(p, "Done", true, null);
+                ui.Show(p);
+                Snap(ui, cam, Path.Combine(outDir, "7-patient-added.png"), Color.black);
                 UnityEngine.Object.DestroyImmediate(ui.gameObject);
             }
             // 5. Clinician: who records? and the home-patient form
