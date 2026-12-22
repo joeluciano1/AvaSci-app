@@ -30,6 +30,9 @@ public class HomePatientForm : MonoBehaviour
 
     // form state
     private TMP_InputField _email, _subject;
+    // What was typed, kept while the "Adding" page replaces the form (that destroys the fields), so a
+    // server error brings the form back filled in (device test 22 Dec: it came back empty).
+    private string _emailText = "", _subjectText = "";
     private TextMeshProUGUI _status;
     private int _clinicIndex, _doctorIndex, _subGroup = -1, _side = -1;
     private List<Clinic> _clinics = new List<Clinic>();
@@ -98,7 +101,9 @@ public class HomePatientForm : MonoBehaviour
         }
         _formOpen = true;
         gameObject.SetActive(false); // the app's own panel is not needed
-        StartCoroutine(WakeServer());
+        // Run on the form's own canvas: this panel was just switched off, and Unity starts no coroutine
+        // on an inactive object, so the wake-up never ran in 114.
+        Ui.StartCoroutine(WakeServer());
         // The study patients belong to the "Research Project" clinic, so start there when the account has it.
         int research = _clinics.FindIndex(c => string.Equals(c.ClinicName, "Research Project", StringComparison.OrdinalIgnoreCase));
         _clinicIndex = research >= 0 ? research : 0;
@@ -135,14 +140,11 @@ public class HomePatientForm : MonoBehaviour
 
     private void BuildForm()
     {
-        string email = _email != null ? _email.text : "";
-        string subject = _subject != null ? _subject.text : "";
+        string email = _email != null ? _email.text : _emailText;
+        string subject = _subject != null ? _subject.text : _subjectText;
 
         var p = Ui.NewPage();
         Ui.Title(p, "Patient who records at home");
-        _status = Ui.Body(p, "", small: true);
-        _status.color = RuntimeUi.Danger;
-        _status.gameObject.SetActive(false);
 
         Ui.Label(p, "Patient's email (their sign-in details are sent here)");
         _email = Ui.Input(p, "name@example.com", TMP_InputField.ContentType.EmailAddress);
@@ -178,6 +180,12 @@ public class HomePatientForm : MonoBehaviour
         Ui.Label(p, "Side of the operation");
         Ui.Choice(p, new[] { "Left", "Right" }, _side, i => _side = i);
 
+        // Problems show here, beside the button that was just tapped. At the top of this long form they
+        // were out of sight, so the button seemed to do nothing (device test 22 Dec).
+        _status = Ui.Body(p, "", small: true);
+        _status.color = RuntimeUi.Danger;
+        _status.gameObject.SetActive(false);
+
         Ui.Button(p, "Add patient", true, Submit);
         Ui.Button(p, "Cancel", false, () => { Close(); ResetForm(); });
         Ui.Show(p);
@@ -186,6 +194,7 @@ public class HomePatientForm : MonoBehaviour
     private void ResetForm()
     {
         _email = _subject = null;
+        _emailText = _subjectText = "";
         _subGroup = _side = -1;
     }
 
@@ -193,6 +202,16 @@ public class HomePatientForm : MonoBehaviour
     {
         _status.text = text;
         _status.gameObject.SetActive(true);
+        Ui.StartCoroutine(ScrollToBottom(_status.GetComponentInParent<UnityEngine.UI.ScrollRect>()));
+    }
+
+    /// <summary>Brings the problem line and the Add patient button into view once the layout has updated.</summary>
+    private static IEnumerator ScrollToBottom(UnityEngine.UI.ScrollRect scroll)
+    {
+        if (scroll == null) yield break;
+        yield return null;
+        Canvas.ForceUpdateCanvases();
+        if (scroll != null) scroll.verticalNormalizedPosition = 0f;
     }
 
     private void Submit()
@@ -220,6 +239,8 @@ public class HomePatientForm : MonoBehaviour
             AffectedSide = _side == 0 ? "L" : "R",
         };
         string subGroup = body.SubGroupName;
+        _emailText = email;
+        _subjectText = subject;
         Ui.Show(Ui.Message("Adding the patient", "This can take up to a minute. Please keep the app open.", spinner: true));
 
         APIHandler.instance.Post("General/AddClinicPatient", JsonConvert.SerializeObject(body),
