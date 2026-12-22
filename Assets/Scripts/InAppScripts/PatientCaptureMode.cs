@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using LightBuzz.AvaSci.Measurements;
 using LightBuzz.AvaSci.UI;
 using LightBuzz.BodyTracking;
@@ -37,6 +38,10 @@ public class PatientCaptureMode : MonoBehaviour
     private const string CaptureBackPath = GraphRecordingPath + "/GaitMeasures/MainPanel/LightBuzzPanel/Header/Back";
     private const string GaitSectionName = "Gait Analysis Joints";
     private const string LastSentPref = "PatientMode.LastSent";
+    // The normal (non-LiDAR) camera the patient or helper last picked on the aiming screen. LightBuzz only
+    // numbers the cameras, so the back camera is found by looking, then remembered for next time.
+    private const string CameraIndexPref = "PatientMode.CameraIndex";
+    private const float SensorCountTimeout = 10f;
 
     // Test patients only (subject ID starting with "PreOp Test"): send a saved walk instead of recording one,
     // to check the measure-and-send path without walking. Research capture #726, Joe's own "Jl gait good".
@@ -185,10 +190,10 @@ public class PatientCaptureMode : MonoBehaviour
         Ui.Steps(p, new[]
         {
             "Find a clear, well-lit space where you can walk about 4 metres (13 feet) in a straight line.",
-            "Stand the phone upright at about waist height (on a shelf, a chair or against some books), with the back camera facing your walking path.",
+            "Ask someone to help: they hold the phone upright at about waist height, with the back camera pointing along your walking path. A phone stand or tripod also works.",
             "Wear the shoes you usually walk in.",
-            "Tap Start. You have 10 seconds to walk to the far end, about 4 metres from the phone, and face it.",
-            "When you hear the beep, walk towards the phone at your normal pace, turn around, and walk back. Keep walking until you hear two beeps.",
+            "Tap Start. The camera opens: stand at the far end of your path, about 4 metres from the phone, facing it. Your helper moves the phone until the screen says your whole body is in view, then taps Ready.",
+            "After a short countdown and a beep, walk towards the phone at your normal pace, turn around, and walk back. Keep walking until you hear two beeps.",
             "The video is sent to your care team automatically."
         });
         if (!string.IsNullOrEmpty(last)) Ui.Body(p, "Last walk sent: " + last, small: true);
@@ -211,17 +216,36 @@ public class PatientCaptureMode : MonoBehaviour
         // capture screen's own Back does, so the camera opens on a clean screen.
         if (LeaveCaptureScreen()) yield return new WaitForSecondsRealtime(0.6f);
 
-        // 1. Open the capture screen through the app's own "New capture" button. On a phone with LiDAR the
-        //    app switches to it by itself (ReferenceManager.SwitchToLidar); wait for that before going on.
+        // 1. Which camera. LiDAR is always on the back, so use it when the phone has one. Count it here:
+        //    the app counts sensors in the background when the capture screen first opens, and its own LiDAR
+        //    switch looked after a fixed 2 s, so on a first capture it could miss the LiDAR (Joe, 18 Dec).
+        int lidarCount = rm.LidarCount;
+        if (lidarCount == 0)
+        {
+            var count = Task.Run(() => Sensor.Count(SensorType.LiDAR));
+            float tc = Time.unscaledTime;
+            while (!count.IsCompleted && Time.unscaledTime - tc < SensorCountTimeout) yield return null;
+            if (count.IsCompleted && !count.IsFaulted) lidarCount = count.Result;
+            if (lidarCount > 0) rm.LidarCount = lidarCount;
+        }
+        _usingLidar = lidarCount > 0;
+        Debug.Log($"[PatientMode] LiDAR sensors: {lidarCount}");
+        // Without LiDAR: the camera picked last time on the aiming screen (the back camera, we hope).
+        var config = rm.videoRecordingView != null ? rm.videoRecordingView._configuration : null;
+        if (!_usingLidar && config != null && config.SensorType == SensorType.Webcam)
+            config.DeviceIndex = Mathf.Max(0, PlayerPrefs.GetInt(CameraIndexPref, 0));
+
+        // 2. Open the capture screen through the app's own "New capture" button, then switch to LiDAR.
         if (!InvokeButton(CreateNewButtonPath))
         {
             Fail("The camera could not be opened.", "Please close the app, open it again and try once more.");
             yield break;
         }
+        rm.isDone = true; // the app's own delayed LiDAR switch: patient mode decides the camera itself
+        yield return null;
+        if (_usingLidar && rm.sensorTypeDropDown != null && rm.sensorTypeDropDown.value != 1)
+            rm.sensorTypeDropDown.value = 1; // opens the LiDAR sensor (SettingsView -> Main -> SwitchSensor)
         float t0 = Time.unscaledTime;
-        while (!rm.isDone && rm.sensorTypeDropDown != null && rm.sensorTypeDropDown.value != 1
-               && Time.unscaledTime - t0 < LidarDecisionTimeout)
-            yield return null;
         yield return new WaitForSecondsRealtime(0.5f);
 
         // 2. The gait measurements, so the walk is measured the same way a clinic gait capture is.
@@ -245,15 +269,50 @@ public class PatientCaptureMode : MonoBehaviour
             view = rm.videoRecordingView;
         }
 
-        // 4. Countdown while the patient walks to the start point.
+        // 4. Aim the phone: the camera is live under this screen. Joe (18 Dec): a phone left on a shelf
+        //    cannot be checked, so a helper (or the patient, with a stand) aims it and taps Ready.
+        bool ready = false, cancelled = false;
+        float nextStatus = 0f;
+        TextMeshProUGUI status = null;
+        GameObject aim = null;
+        void ShowAim()
+        {
+            var buttons = new List<(string, bool, Action)> { ("Ready", true, () => ready = true) };
+            if (!_usingLidar) buttons.Add(("Switch camera", false, SwitchCamera));
+            buttons.Add(("Cancel", false, () => cancelled = true));
+            aim = Ui.CameraCard("Aim the camera",
+                "Stand at the far end of the walking path, about 4 metres away, facing the phone. Point the back camera at you so your whole body, head to feet, is on the screen.",
+                buttons.ToArray(), out status);
+            Ui.Show(aim);
+        }
+        ShowAim();
+        while (!ready && !cancelled)
+        {
+            if (Time.unscaledTime >= nextStatus && status != null)
+            {
+                bool seen = FullBodyVisible();
+                status.text = seen ? "Whole body in view. Tap Ready." : "Not in view yet: move the phone or step back.";
+                status.color = seen ? new Color32(0x86, 0xEF, 0xAC, 0xFF) : new Color32(0xFD, 0xE6, 0x8A, 0xFF);
+                nextStatus = Time.unscaledTime + 0.25f;
+            }
+            yield return null;
+        }
+        if (cancelled) { CancelCapture(); yield break; }
+        if (!_usingLidar && config != null)
+        {
+            PlayerPrefs.SetInt(CameraIndexPref, config.DeviceIndex);
+            PlayerPrefs.Save();
+        }
+
+        // 5. Countdown while the patient gets ready at the start point.
         for (int s = CountdownSeconds; s > 0; s--)
         {
-            Ui.Show(Ui.Overlay(s.ToString(), "Walk to your start point, about 4 metres from the phone, and face it.", "Cancel", CancelCapture));
+            Ui.Show(Ui.Overlay(s.ToString(), "Get ready at your start point, about 4 metres from the phone, facing it.", "Cancel", CancelCapture));
             if (s <= 3) Beep(false);
             yield return new WaitForSecondsRealtime(1f);
         }
 
-        // 5. Wait until the whole body is in view (up to FrameCheckTimeout, then record anyway so the care
+        // 6. Wait until the whole body is in view (up to FrameCheckTimeout, then record anyway so the care
         //    team still gets something; the result goes in the capture's notes).
         Ui.Show(Ui.Overlay("", "Step back until your whole body, head to feet, is in view.", "Cancel", CancelCapture));
         bool inFrame = false;
@@ -270,7 +329,7 @@ public class PatientCaptureMode : MonoBehaviour
             yield return null;
         }
 
-        // 6. Record for a fixed time: the patient is across the room and cannot reach the button.
+        // 7. Record for a fixed time: the patient is across the room and cannot reach the button.
         view.OnRecord_Click();
         t0 = Time.unscaledTime;
         while (!view.IsBusy)
@@ -526,6 +585,21 @@ public class PatientCaptureMode : MonoBehaviour
         Ui.Button(p, "Try again", true, () => Restart(Capture()));
         Ui.Button(p, "Back", false, () => Restart(Home()));
         Ui.Show(p);
+    }
+
+    private bool _usingLidar;
+
+    /// <summary>Aiming screen: next normal camera (front, back, ...). The choice is saved when Ready is tapped.</summary>
+    private void SwitchCamera()
+    {
+        var view = ReferenceManager.instance != null ? ReferenceManager.instance.videoRecordingView : null;
+        if (view == null || view.IsBusy) return;
+        try
+        {
+            view.OnSwitch_Click();
+            Debug.Log($"[PatientMode] switched camera to {view._configuration.DeviceIndex}");
+        }
+        catch (Exception ex) { Debug.LogWarning("[PatientMode] switch camera: " + ex.Message); }
     }
 
     private void CancelCapture()

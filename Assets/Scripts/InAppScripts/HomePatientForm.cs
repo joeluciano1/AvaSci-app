@@ -1,9 +1,11 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using Newtonsoft.Json;
 using TMPro;
 using UnityEngine;
+using UnityEngine.Networking;
 using UnityEngine.SceneManagement;
 
 /// <summary>
@@ -96,9 +98,26 @@ public class HomePatientForm : MonoBehaviour
         }
         _formOpen = true;
         gameObject.SetActive(false); // the app's own panel is not needed
-        _clinicIndex = 0;
+        StartCoroutine(WakeServer());
+        // The study patients belong to the "Research Project" clinic, so start there when the account has it.
+        int research = _clinics.FindIndex(c => string.Equals(c.ClinicName, "Research Project", StringComparison.OrdinalIgnoreCase));
+        _clinicIndex = research >= 0 ? research : 0;
         PickDefaultDoctor();
         BuildForm();
+    }
+
+    /// <summary>
+    /// The research server sleeps when nobody uses it, and its first answer then takes 15 to 20 seconds
+    /// (measured 22 Dec). Joe's add timed out like that on 18 Dec, so wake it while the form is filled in.
+    /// </summary>
+    private static IEnumerator WakeServer()
+    {
+        using (var req = UnityWebRequest.Get($"{StringConstants.BASEENDPOINT}/UserReport/GetSubgroups"))
+        {
+            req.timeout = 90;
+            yield return req.SendWebRequest();
+            Debug.Log($"[HomePatient] server wake-up: {req.result} {req.responseCode}");
+        }
     }
 
     private void PickDefaultDoctor()
@@ -109,7 +128,9 @@ public class HomePatientForm : MonoBehaviour
             .GroupBy(d => d.DoctorId).Select(g => g.First()).ToList();
         string me = GeneralStaticManager.GlobalVar.ContainsKey("UserName") ? GeneralStaticManager.GlobalVar["UserName"] : "";
         int mine = _doctors.FindIndex(d => string.Equals(d.DoctorName, me, StringComparison.OrdinalIgnoreCase));
-        _doctorIndex = mine >= 0 ? mine : 0;
+        // Signed in as one of the clinic's doctors: that doctor. Otherwise nobody is picked, so the clinic
+        // chooses the patient's doctor on purpose (Joe, 18 Dec: make sure we have the right doctor).
+        _doctorIndex = mine >= 0 ? mine : (_doctors.Count == 1 ? 0 : -1);
     }
 
     private void BuildForm()
@@ -135,24 +156,21 @@ public class HomePatientForm : MonoBehaviour
         if (_clinics.Count == 1)
             Ui.Body(p, _clinics[0].ClinicName);
         else
-            Ui.Button(p, _clinics[_clinicIndex].ClinicName + "   (tap to change)", false, () =>
+            Ui.ChoiceList(p, _clinics.Select(c => c.ClinicName).ToArray(), _clinicIndex, i =>
             {
-                _clinicIndex = (_clinicIndex + 1) % _clinics.Count;
+                if (i == _clinicIndex) return;
+                _clinicIndex = i;
                 PickDefaultDoctor();
-                BuildForm();
+                BuildForm(); // the doctors depend on the clinic
             });
 
-        Ui.Label(p, "Doctor");
+        Ui.Label(p, "The patient's doctor");
         if (_doctors.Count == 0)
             Ui.Body(p, "This clinic has no doctor yet.");
         else if (_doctors.Count == 1)
             Ui.Body(p, _doctors[0].DoctorName);
         else
-            Ui.Button(p, _doctors[_doctorIndex].DoctorName + "   (tap to change)", false, () =>
-            {
-                _doctorIndex = (_doctorIndex + 1) % _doctors.Count;
-                BuildForm();
-            });
+            Ui.ChoiceList(p, _doctors.Select(d => d.DoctorName).ToArray(), _doctorIndex, i => _doctorIndex = i);
 
         Ui.Label(p, "Pre-op group");
         Ui.Choice(p, PreOpSubGroups, _subGroup, i => _subGroup = i);
@@ -185,6 +203,7 @@ public class HomePatientForm : MonoBehaviour
         { Problem("Please enter the patient's email address."); return; }
         if (subject.Length == 0) { Problem("Please enter a subject ID."); return; }
         if (_doctors.Count == 0) { Problem("This clinic has no doctor yet."); return; }
+        if (_doctorIndex < 0) { Problem("Please pick the patient's doctor."); return; }
         if (_subGroup < 0) { Problem("Please pick the pre-op group."); return; }
         if (_side < 0) { Problem("Please pick the side of the operation."); return; }
 
@@ -201,7 +220,7 @@ public class HomePatientForm : MonoBehaviour
             AffectedSide = _side == 0 ? "L" : "R",
         };
         string subGroup = body.SubGroupName;
-        Ui.Show(Ui.Message("Adding the patient", "One moment.", spinner: true));
+        Ui.Show(Ui.Message("Adding the patient", "This can take up to a minute. Please keep the app open.", spinner: true));
 
         APIHandler.instance.Post("General/AddClinicPatient", JsonConvert.SerializeObject(body),
             onSuccess: response =>
@@ -219,18 +238,33 @@ public class HomePatientForm : MonoBehaviour
                 }
                 else
                 {
-                    string reasons = r?.errorMessages != null
-                        ? string.Join("\n", r.errorMessages.Select(e => $"{e.code} {e.description}"))
-                        : "Unknown error";
+                    string reasons = r?.errorMessages != null && r.errorMessages.Count > 0
+                        ? string.Join("\n", r.errorMessages.Select(e => Explain(e.code, e.description)))
+                        : "Something went wrong on the server.";
                     BuildForm();
-                    Problem("The patient was not added.\n" + reasons);
+                    Problem("The patient was not added. " + reasons);
                 }
             },
             onError: error =>
             {
+                Debug.LogWarning("[HomePatient] add failed: " + error);
                 BuildForm();
-                Problem("The patient was not added: " + error);
+                Problem("The server did not answer in time (" + error + "). Wait a minute and check whether the welcome email arrived. If it did not, tap Add patient again.");
             });
+    }
+
+    /// <summary>The server's error codes, in words a clinic understands.</summary>
+    private static string Explain(string code, string description)
+    {
+        switch (code)
+        {
+            case "E0009": return "This email already has an AvaSci account. Each patient needs their own email address.";
+            case "E0034": return "This subject ID is already used. Please choose another one.";
+            case "E0028": return "This patient is already in this clinic.";
+            case "E0030": return "That doctor is not in this clinic.";
+            case "E0025": return "That clinic was not found.";
+            default: return string.IsNullOrEmpty(description) ? code : description;
+        }
     }
 
     private static void AddToLocalLists(string subject, string email, Clinic clinic, Doctor doctor)

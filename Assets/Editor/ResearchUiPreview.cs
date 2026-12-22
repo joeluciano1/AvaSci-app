@@ -62,6 +62,18 @@ public static class ResearchUiPreview
                 Snap(ui, cam, Path.Combine(outDir, "2-countdown.png"), new Color32(0x6B, 0x72, 0x80, 255));
                 UnityEngine.Object.DestroyImmediate(ui.gameObject);
             }
+            // 2b. Aiming the camera
+            {
+                var ui = NewUi("Aim");
+                var root = ui.CameraCard("Aim the camera",
+                    "Stand at the far end of the walking path, about 4 metres away, facing the phone. Point the back camera at you so your whole body, head to feet, is on the screen.",
+                    new (string, bool, Action)[] { ("Ready", true, null), ("Switch camera", false, null), ("Cancel", false, null) }, out var status);
+                status.text = "Whole body in view. Tap Ready.";
+                status.color = new Color32(0x86, 0xEF, 0xAC, 0xFF);
+                ui.Show(root);
+                Snap(ui, cam, Path.Combine(outDir, "2b-aim.png"), new Color32(0x6B, 0x72, 0x80, 255));
+                UnityEngine.Object.DestroyImmediate(ui.gameObject);
+            }
             // 3. Sending
             {
                 var ui = NewUi("Sending");
@@ -124,6 +136,7 @@ public static class ResearchUiPreview
                 });
                 typeof(HomePatientForm).GetField("_subGroup", flags).SetValue(form, 0);
                 typeof(HomePatientForm).GetField("_side", flags).SetValue(form, 1);
+                typeof(HomePatientForm).GetField("_doctorIndex", flags).SetValue(form, 0);
                 typeof(HomePatientForm).GetMethod("BuildForm", flags).Invoke(form, null);
                 Snap(ui, cam, Path.Combine(outDir, "6-home-patient-form.png"), Color.black);
                 Snap(ui, cam, Path.Combine(outDir, "6b-home-patient-form-bottom.png"), Color.black, scrollToBottom: true);

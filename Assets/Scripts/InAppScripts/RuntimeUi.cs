@@ -192,6 +192,42 @@ public class RuntimeUi : MonoBehaviour
         return root;
     }
 
+    /// <summary>
+    /// The camera stays visible: a dark card at the bottom with a heading, an instruction, a status line the
+    /// caller updates (for example "whole body in view") and a column of buttons.
+    /// </summary>
+    public GameObject CameraCard(string heading, string body, (string label, bool primary, Action onClick)[] buttons,
+        out TextMeshProUGUI status)
+    {
+        _dots = null;
+        var root = new GameObject("CameraCard", typeof(RectTransform), typeof(Image));
+        root.transform.SetParent(_canvas.transform, false);
+        Stretch((RectTransform)root.transform);
+        root.GetComponent<Image>().color = new Color(0, 0, 0, 0); // blocks taps, shows the camera
+        root.SetActive(false);
+        var frame = new GameObject("Frame", typeof(RectTransform));
+        frame.transform.SetParent(root.transform, false);
+        CopySafeArea((RectTransform)frame.transform);
+
+        var card = new GameObject("Card", typeof(RectTransform), typeof(Image), typeof(VerticalLayoutGroup), typeof(ContentSizeFitter));
+        card.transform.SetParent(frame.transform, false);
+        var crt = (RectTransform)card.transform;
+        crt.anchorMin = new Vector2(0, 0); crt.anchorMax = new Vector2(1, 0); crt.pivot = new Vector2(0.5f, 0);
+        crt.offsetMin = new Vector2(36, 36); crt.offsetMax = new Vector2(-36, 36);
+        card.GetComponent<Image>().color = CardDark;
+        var vl = card.GetComponent<VerticalLayoutGroup>();
+        vl.padding = new RectOffset(48, 48, 44, 44);
+        vl.spacing = 24;
+        vl.childControlWidth = vl.childControlHeight = true;
+        vl.childForceExpandWidth = true; vl.childForceExpandHeight = false;
+        card.GetComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+        Text(card.transform, heading, 56, FontStyles.Bold, Color.white, TextAlignmentOptions.Left);
+        Text(card.transform, body, 40, FontStyles.Normal, Color.white, TextAlignmentOptions.Left);
+        status = Text(card.transform, "", 42, FontStyles.Bold, new Color32(0xFD, 0xE6, 0x8A, 0xFF), TextAlignmentOptions.Left);
+        foreach (var b in buttons) Button(card.transform, b.label, b.primary, b.onClick);
+        return root;
+    }
+
     // ------------------------------------------------------------------ content
 
     public TextMeshProUGUI Title(Transform parent, string text) =>
@@ -239,6 +275,42 @@ public class RuntimeUi : MonoBehaviour
         var t = Text(go.transform, label, 48, FontStyles.Bold, primary ? Color.white : Ink, TextAlignmentOptions.Center);
         Stretch((RectTransform)t.transform);
         return btn;
+    }
+
+    /// <summary>A column of full-width buttons where one is picked (shown filled). For longer labels.</summary>
+    public void ChoiceList(Transform parent, string[] options, int picked, Action<int> onPick)
+    {
+        var images = new Image[options.Length];
+        var labels = new TextMeshProUGUI[options.Length];
+        void Paint(int sel)
+        {
+            for (int k = 0; k < options.Length; k++)
+            {
+                images[k].color = k == sel ? Accent : SecondaryFill;
+                labels[k].color = k == sel ? Color.white : Ink;
+            }
+        }
+        for (int i = 0; i < options.Length; i++)
+        {
+            int index = i;
+            var go = new GameObject("Option " + options[i], typeof(RectTransform), typeof(Image), typeof(Button), typeof(LayoutElement));
+            go.transform.SetParent(parent, false);
+            var le = go.GetComponent<LayoutElement>();
+            le.minHeight = le.preferredHeight = 120;
+            images[i] = go.GetComponent<Image>();
+            var btn = go.GetComponent<Button>();
+            btn.targetGraphic = images[i];
+            labels[i] = Text(go.transform, options[i], 42, FontStyles.Bold, Ink, TextAlignmentOptions.Center);
+            labels[i].textWrappingMode = TextWrappingModes.NoWrap;
+            labels[i].enableAutoSizing = true;
+            labels[i].fontSizeMin = 28;
+            labels[i].fontSizeMax = 42;
+            var lrt = (RectTransform)labels[i].transform;
+            Stretch(lrt);
+            lrt.offsetMin = new Vector2(24, 0); lrt.offsetMax = new Vector2(-24, 0);
+            btn.onClick.AddListener(() => { Paint(index); onPick?.Invoke(index); });
+        }
+        Paint(picked);
     }
 
     /// <summary>A row of buttons where one is picked (shown filled). onPick gets the index.</summary>
@@ -315,6 +387,16 @@ public class RuntimeUi : MonoBehaviour
         input.contentType = type;
         input.lineType = TMP_InputField.LineType.SingleLine;
         input.targetGraphic = go.GetComponent<Image>();
+        // Type straight into the field (no separate iOS text box above the keyboard), and show which field
+        // is active: Joe (18 Dec) could not tell which field he was typing in.
+        input.shouldHideMobileInput = true;
+        var outline = go.AddComponent<Outline>();
+        outline.effectColor = Accent;
+        outline.effectDistance = new Vector2(4, -4);
+        outline.enabled = false;
+        var fill = go.GetComponent<Image>();
+        input.onSelect.AddListener(_ => { outline.enabled = true; fill.color = new Color32(0xEC, 0xFD, 0xF5, 0xFF); });
+        input.onDeselect.AddListener(_ => { outline.enabled = false; fill.color = FieldFill; });
         return input;
     }
 
