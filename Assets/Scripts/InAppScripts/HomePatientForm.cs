@@ -14,7 +14,9 @@ using UnityEngine.SceneManagement;
 /// When a clinician opens the app's "Create New Patient" panel from the reports screen, this first asks
 /// who will record the patient's walks. "The clinic" carries on with the app's own panel, unchanged.
 /// "The patient, at home" opens a short form: the patient's real email (the sign-in details are emailed
-/// there), subject ID, clinic, doctor, pre-op sub-group and operated side. The server keeps the group and
+/// there), subject ID, pre-op sub-group and operated side. The clinic and doctor are fixed (see
+/// PatientModeDefaults): Joe, 22 Dec: every home patient goes into the research group, nobody picks a
+/// doctor. The server keeps the group and
 /// sub-group on the patient, so every walk the patient records in patient mode is filed there by itself.
 /// Built at runtime (RuntimeUi); the scene is not changed.
 /// </summary>
@@ -34,9 +36,9 @@ public class HomePatientForm : MonoBehaviour
     // server error brings the form back filled in (device test 22 Dec: it came back empty).
     private string _emailText = "", _subjectText = "";
     private TextMeshProUGUI _status;
-    private int _clinicIndex, _doctorIndex, _subGroup = -1, _side = -1;
-    private List<Clinic> _clinics = new List<Clinic>();
-    private List<Doctor> _doctors = new List<Doctor>();
+    private int _subGroup = -1, _side = -1;
+    private Clinic _clinic;
+    private Doctor _doctor;
 
     /// <summary>Called after a clinician signs in: attaches the question to the app's add-patient panel.</summary>
     public static void Install()
@@ -89,12 +91,17 @@ public class HomePatientForm : MonoBehaviour
     private void OpenForm()
     {
         var result = ReferenceManager.instance.LoginManager.signinResponse?.result;
-        _clinics = result?.clinics?.GroupBy(c => c.ClinicId).Select(g => g.First()).ToList() ?? new List<Clinic>();
-        if (_clinics.Count == 0)
+        _clinic = result?.clinics?.FirstOrDefault(c =>
+            string.Equals(c.ClinicName, PatientModeDefaults.ClinicName, StringComparison.OrdinalIgnoreCase));
+        _doctor = _clinic == null ? null : result.doctors?.FirstOrDefault(d => d.DoctorClinicId == _clinic.ClinicId &&
+            string.Equals(d.DoctorName, PatientModeDefaults.DoctorUserName, StringComparison.OrdinalIgnoreCase));
+        if (_clinic == null || _doctor == null)
         {
             var p0 = Ui.NewPage();
-            Ui.Title(p0, "No clinic on this account");
-            Ui.Body(p0, "Only a clinic's doctor or admin can add a patient.");
+            Ui.Title(p0, _clinic == null ? "Only the research team can add home patients" : "The study doctor is missing");
+            Ui.Body(p0, _clinic == null
+                ? $"Home patients are filed under the {PatientModeDefaults.ClinicName} clinic, and this account is not part of it."
+                : $"The {PatientModeDefaults.ClinicName} clinic has no doctor {PatientModeDefaults.DoctorName} in this account's lists. Please contact AvaSci.");
             Ui.Button(p0, "Back", false, () => { Close(); gameObject.SetActive(false); });
             Ui.Show(p0);
             return;
@@ -104,10 +111,6 @@ public class HomePatientForm : MonoBehaviour
         // Run on the form's own canvas: this panel was just switched off, and Unity starts no coroutine
         // on an inactive object, so the wake-up never ran in 114.
         Ui.StartCoroutine(WakeServer());
-        // The study patients belong to the "Research Project" clinic, so start there when the account has it.
-        int research = _clinics.FindIndex(c => string.Equals(c.ClinicName, "Research Project", StringComparison.OrdinalIgnoreCase));
-        _clinicIndex = research >= 0 ? research : 0;
-        PickDefaultDoctor();
         BuildForm();
     }
 
@@ -123,19 +126,6 @@ public class HomePatientForm : MonoBehaviour
             yield return req.SendWebRequest();
             Debug.Log($"[HomePatient] server wake-up: {req.result} {req.responseCode}");
         }
-    }
-
-    private void PickDefaultDoctor()
-    {
-        var result = ReferenceManager.instance.LoginManager.signinResponse.result;
-        long clinicId = _clinics[_clinicIndex].ClinicId;
-        _doctors = (result.doctors ?? new List<Doctor>()).Where(d => d.DoctorClinicId == clinicId)
-            .GroupBy(d => d.DoctorId).Select(g => g.First()).ToList();
-        string me = GeneralStaticManager.GlobalVar.ContainsKey("UserName") ? GeneralStaticManager.GlobalVar["UserName"] : "";
-        int mine = _doctors.FindIndex(d => string.Equals(d.DoctorName, me, StringComparison.OrdinalIgnoreCase));
-        // Signed in as one of the clinic's doctors: that doctor. Otherwise nobody is picked, so the clinic
-        // chooses the patient's doctor on purpose (Joe, 18 Dec: make sure we have the right doctor).
-        _doctorIndex = mine >= 0 ? mine : (_doctors.Count == 1 ? 0 : -1);
     }
 
     private void BuildForm()
@@ -154,25 +144,7 @@ public class HomePatientForm : MonoBehaviour
         _subject = Ui.Input(p, "e.g. Subject 121", TMP_InputField.ContentType.Standard);
         _subject.text = subject;
 
-        Ui.Label(p, "Clinic");
-        if (_clinics.Count == 1)
-            Ui.Body(p, _clinics[0].ClinicName);
-        else
-            Ui.ChoiceList(p, _clinics.Select(c => c.ClinicName).ToArray(), _clinicIndex, i =>
-            {
-                if (i == _clinicIndex) return;
-                _clinicIndex = i;
-                PickDefaultDoctor();
-                BuildForm(); // the doctors depend on the clinic
-            });
-
-        Ui.Label(p, "The patient's doctor");
-        if (_doctors.Count == 0)
-            Ui.Body(p, "This clinic has no doctor yet.");
-        else if (_doctors.Count == 1)
-            Ui.Body(p, _doctors[0].DoctorName);
-        else
-            Ui.ChoiceList(p, _doctors.Select(d => d.DoctorName).ToArray(), _doctorIndex, i => _doctorIndex = i);
+        Ui.Body(p, $"Filed under the {PatientModeDefaults.ClinicName} clinic, doctor {PatientModeDefaults.DoctorName}.", small: true);
 
         Ui.Label(p, "Pre-op group");
         Ui.Choice(p, PreOpSubGroups, _subGroup, i => _subGroup = i);
@@ -221,13 +193,11 @@ public class HomePatientForm : MonoBehaviour
         if (email.Length < 5 || !email.Contains("@") || !email.Substring(email.IndexOf('@')).Contains("."))
         { Problem("Please enter the patient's email address."); return; }
         if (subject.Length == 0) { Problem("Please enter a subject ID."); return; }
-        if (_doctors.Count == 0) { Problem("This clinic has no doctor yet."); return; }
-        if (_doctorIndex < 0) { Problem("Please pick the patient's doctor."); return; }
         if (_subGroup < 0) { Problem("Please pick the pre-op group."); return; }
         if (_side < 0) { Problem("Please pick the side of the operation."); return; }
 
-        var clinic = _clinics[_clinicIndex];
-        var doctor = _doctors[_doctorIndex];
+        var clinic = _clinic;
+        var doctor = _doctor;
         var body = new AddClinicPatientBody
         {
             Email = email,

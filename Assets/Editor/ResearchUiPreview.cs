@@ -128,15 +128,10 @@ public static class ResearchUiPreview
                 typeof(HomePatientForm).GetMethod("ShowChooser", flags).Invoke(form, null);
                 Snap(ui, cam, Path.Combine(outDir, "5-clinic-chooser.png"), Color.black);
 
-                typeof(HomePatientForm).GetField("_clinics", flags).SetValue(form, new List<Clinic> { new Clinic { ClinicName = "Research Project", ClinicId = 4 } });
-                typeof(HomePatientForm).GetField("_doctors", flags).SetValue(form, new List<Doctor>
-                {
-                    new Doctor { DoctorName = "skylaralewis", DoctorId = "d1", DoctorClinicId = 4 },
-                    new Doctor { DoctorName = "ncbrown2002", DoctorId = "d2", DoctorClinicId = 4 }
-                });
+                typeof(HomePatientForm).GetField("_clinic", flags).SetValue(form, new Clinic { ClinicName = "Research Project", ClinicId = 4 });
+                typeof(HomePatientForm).GetField("_doctor", flags).SetValue(form, new Doctor { DoctorName = "ncbrown2002", DoctorId = "d2", DoctorClinicId = 4 });
                 typeof(HomePatientForm).GetField("_subGroup", flags).SetValue(form, 0);
                 typeof(HomePatientForm).GetField("_side", flags).SetValue(form, 1);
-                typeof(HomePatientForm).GetField("_doctorIndex", flags).SetValue(form, 0);
                 typeof(HomePatientForm).GetMethod("BuildForm", flags).Invoke(form, null);
                 Snap(ui, cam, Path.Combine(outDir, "6-home-patient-form.png"), Color.black);
                 Snap(ui, cam, Path.Combine(outDir, "6b-home-patient-form-bottom.png"), Color.black, scrollToBottom: true);
