@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
 using UnityEditor.Build.Reporting;
@@ -27,12 +28,14 @@ public static class ResearchBuild
         string log = output.TrimEnd('/') + ".txt";
         string n = Arg("-buildNumber");
         int code = 1;
+        var setAside = new List<(string from, string to)>();
         try
         {
             if (string.IsNullOrEmpty(n)) throw new ArgumentException("missing -buildNumber");
             string id = PlayerSettings.GetApplicationIdentifier(UnityEditor.Build.NamedBuildTarget.iOS);
             if (id != "com.avasci.researchproject") throw new InvalidOperationException("not the research identity: " + id);
             PlayerSettings.iOS.buildNumber = n;
+            SetDesktopModelsAside(setAside);
             BuildReport report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
             {
                 scenes = Scenes,
@@ -50,6 +53,49 @@ public static class ResearchBuild
         {
             File.WriteAllText(log, "failed: " + e + "\n");
         }
+        finally
+        {
+            PutBack(setAside);
+        }
         EditorApplication.Exit(code);
+    }
+
+    /// <summary>
+    /// The LightBuzz package keeps its Windows and Linux tracking models in a Resources folder, so Unity puts
+    /// them into the iPhone app too: 158 MB of a 339 MB download (0.32 (116)). iOS has its own models inside
+    /// lightbuzz_bodytracking.framework. They are moved aside for the export only and put back afterwards
+    /// (Ehtisham, 23 Dec 2026). A "~" at the end hides a file or folder from Unity.
+    /// Throws when Unity still sees the models, so a full-size build cannot pass for a small one.
+    /// </summary>
+    static void SetDesktopModelsAside(List<(string from, string to)> moved)
+    {
+        const string package = "Packages/com.lightbuzz.bodytracking";
+        var info = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(package)
+                   ?? throw new InvalidOperationException("LightBuzz package not found");
+        string folder = Path.Combine(info.resolvedPath, "Runtime", "Resources", "LightBuzz");
+        foreach (string os in new[] { "Windows", "Linux" })
+        {
+            string dir = Path.Combine(folder, os);
+            if (Directory.Exists(dir)) { Directory.Move(dir, dir + "~"); moved.Add((dir + "~", dir)); }
+            string meta = dir + ".meta";
+            if (File.Exists(meta)) { File.Move(meta, meta + "~"); moved.Add((meta + "~", meta)); }
+        }
+        AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+        foreach (string os in new[] { "Windows", "Linux" })
+        {
+            string asset = $"{package}/Runtime/Resources/LightBuzz/{os}/LightBuzz_Model_256x456_24.bytes";
+            if (AssetDatabase.LoadMainAssetAtPath(asset) != null)
+                throw new InvalidOperationException("Unity still sees " + asset);
+        }
+    }
+
+    static void PutBack(List<(string from, string to)> moved)
+    {
+        foreach (var (from, to) in moved)
+        {
+            if (Directory.Exists(from)) Directory.Move(from, to);
+            else if (File.Exists(from)) File.Move(from, to);
+        }
+        if (moved.Count > 0) AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
     }
 }
