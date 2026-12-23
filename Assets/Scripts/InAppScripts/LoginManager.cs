@@ -394,13 +394,15 @@ public class LoginManager : MonoBehaviour
                   if (signinResponse.result.Roles.Contains("SuperUser"))
                   {
                       ReferenceManager.instance.uiManager.AdminButton.SetActive(true);
-                      ReferenceManager.instance.ChangePassButton.SetActive(true);
                   }
                   else
                   {
                       ReferenceManager.instance.uiManager.AdminButton.SetActive(false);
-                      ReferenceManager.instance.ChangePassButton.SetActive(false);
                   }
+                  // The admins' "Change Password" set any account's password from just its email. The server
+                  // refuses that since 23 Dec 2026, so the button stays hidden: Forgot password on the
+                  // sign-in screen changes a password with a code sent to that account's email.
+                  ReferenceManager.instance.ChangePassButton.SetActive(false);
 
                   // Patient mode first, so a walk left unsent last time is sent again without a popup.
                   if (patientMode)
@@ -469,6 +471,7 @@ public class LoginManager : MonoBehaviour
     public void TriggerEmailOnBackend(TMP_InputField emailInput)
     {
         ReferenceManager.instance.forgetPasswordManager.EmailRequested = emailInput.text;
+        ReferenceManager.instance.forgetPasswordManager.CheckedCode = null; // a new code replaces the old one
         SendEmailRequest request = new SendEmailRequest()
         {
             ToEmail = emailInput.text,
@@ -520,6 +523,7 @@ public class LoginManager : MonoBehaviour
             ResponseWithNoObject codeValidateReponse = JsonConvert.DeserializeObject<ResponseWithNoObject>(response);
             if (codeValidateReponse.isSuccess)
             {
+                ReferenceManager.instance.forgetPasswordManager.CheckedCode = request.Code;
                 ReferenceManager.instance.forgetPasswordManager.EnterNewPasswordSecion.SetActive(true);
             }
             if (codeValidateReponse.isError)
@@ -555,7 +559,8 @@ public class LoginManager : MonoBehaviour
         ResetPasswordBody request = new ResetPasswordBody()
         {
             Email = ReferenceManager.instance.forgetPasswordManager.EmailRequested,
-            NewPassword = newPassword
+            NewPassword = newPassword,
+            Code = ReferenceManager.instance.forgetPasswordManager.CheckedCode
         };
         string json = JsonConvert.SerializeObject(request);
 
